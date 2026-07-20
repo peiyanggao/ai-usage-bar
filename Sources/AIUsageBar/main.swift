@@ -824,35 +824,66 @@ final class CanvasView: NSView {
     }
 }
 
-/// Draws a faithful preview of the menu-bar item: "Claude NN%" + battery glyph.
+/// Draws a faithful preview of the menu-bar item: dual
+/// "Claude 5h [battery] NN%   Codex 5h [battery] NN%" like the real status item.
 final class MenuBarPreview: NSView {
-    var remaining: Int = 73
+    var claude: UsageSnapshot?
+    var codex: UsageSnapshot?
     override var isFlipped: Bool { true }
+
+    private func headline(_ snap: UsageSnapshot?) -> (remaining: Int, tag: String)? {
+        guard let snap else { return nil }
+        if let f = snap.fiveHour { return (f.remainingPercent, "5h") }
+        if let w = snap.weekly { return (w.remainingPercent, "周") }
+        return nil
+    }
+
+    /// Same layout as AppDelegate.statusSegment but drawn in explicit white so it
+    /// reads on the dark preview strip (offscreen has no menu-bar auto-tinting).
+    private func segment(_ label: String, window: (remaining: Int, tag: String)?) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let white = NSColor.white
+        out.append(NSAttributedString(string: label + " ",
+            attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: white]))
+        guard let window else {
+            out.append(NSAttributedString(string: "--",
+                attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: white]))
+            return out
+        }
+        out.append(NSAttributedString(string: window.tag + " ",
+            attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white]))
+        if let base = NSImage(systemSymbolName: AppDelegate.batterySymbol(for: window.remaining),
+                              accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+            let img = base.withSymbolConfiguration(cfg) ?? base
+            let tinted = NSImage(size: img.size, flipped: false) { rect in
+                img.draw(in: rect)
+                white.set()
+                rect.fill(using: .sourceAtop)
+                return true
+            }
+            let att = NSTextAttachment()
+            att.image = tinted
+            att.bounds = CGRect(x: 0, y: -2.5, width: img.size.width, height: img.size.height)
+            out.append(NSAttributedString(attachment: att))
+        }
+        out.append(NSAttributedString(string: " \(window.remaining)%",
+            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
+                         .foregroundColor: white]))
+        return out
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let text = "Claude \(remaining)%"
-        let font = NSFont.systemFont(ofSize: 13, weight: .regular)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
-        let size = (text as NSString).size(withAttributes: attrs)
-        let glyphSize: CGFloat = 18
-        let spacing: CGFloat = 5
-        let totalW = size.width + spacing + glyphSize
-        let startX = (bounds.width - totalW) / 2
-        let midY = bounds.height / 2
-        (text as NSString).draw(at: NSPoint(x: startX, y: midY - size.height / 2), withAttributes: attrs)
-
-        let symbol = AppDelegate.batterySymbol(for: remaining)
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-            let tinted = (img.withSymbolConfiguration(cfg) ?? img)
-            tinted.isTemplate = true
-            let glyphRect = NSRect(x: startX + size.width + spacing,
-                                   y: midY - glyphSize / 2, width: glyphSize, height: glyphSize)
-            NSColor.white.set()
-            tinted.draw(in: glyphRect, from: .zero, operation: .sourceOver, fraction: 1,
-                        respectFlipped: true, hints: nil)
-        }
+        let title = NSMutableAttributedString()
+        title.append(segment("Claude", window: headline(claude)))
+        title.append(NSAttributedString(string: "     ",
+            attributes: [.font: NSFont.systemFont(ofSize: 13)]))
+        title.append(segment("Codex", window: headline(codex)))
+        let size = title.size()
+        let x = (bounds.width - size.width) / 2
+        let y = (bounds.height - size.height) / 2
+        title.draw(at: NSPoint(x: x, y: y))
     }
 }
 
@@ -876,9 +907,10 @@ enum Screenshot {
         touch.codex = DemoData.codex()
         write(CanvasView(content: touch, background: .black), to: dir, name: "touchbar.png")
 
-        // Menu bar: "Claude 73%" + battery glyph on a dark bar.
-        let menubar = MenuBarPreview(frame: NSRect(x: 0, y: 0, width: 150, height: 28))
-        menubar.remaining = 73
+        // Menu bar: dual "Claude 5h [battery] NN%   Codex 5h [battery] NN%" on a dark bar.
+        let menubar = MenuBarPreview(frame: NSRect(x: 0, y: 0, width: 360, height: 28))
+        menubar.claude = DemoData.claude()
+        menubar.codex = DemoData.codex()
         write(CanvasView(content: menubar, background: NSColor(white: 0.13, alpha: 1)),
               to: dir, name: "menubar.png")
 
