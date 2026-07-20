@@ -74,6 +74,32 @@ Remaining quota is computed as `100 - usedPercent`.
 - A physical Touch Bar is only present on 2016–2019 Intel MacBook Pros; on other Macs the
   menu-bar UI is the usable surface (the Touch Bar code is included for parity)
 
+## Download & install
+
+Grab the prebuilt app from the [**latest release**](https://github.com/peiyanggao/ai-usage-bar/releases/latest),
+or install it straight from the command line:
+
+```bash
+# Download the latest release, unquarantine, and install into /Applications
+curl -L -o AI-Usage-Bar.zip \
+  https://github.com/peiyanggao/ai-usage-bar/releases/latest/download/AI-Usage-Bar.zip
+unzip -o AI-Usage-Bar.zip
+xattr -dr com.apple.quarantine "AI Usage Bar.app"   # skip the Gatekeeper prompt for this local build
+mv -f "AI Usage Bar.app" /Applications/
+open "/Applications/AI Usage Bar.app"
+```
+
+Or with the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh release download --repo peiyanggao/ai-usage-bar --pattern 'AI-Usage-Bar.zip'
+unzip -o AI-Usage-Bar.zip && mv -f "AI Usage Bar.app" /Applications/
+```
+
+The app is **locally self-signed** (not notarized by Apple). The `xattr` line above clears
+the quarantine flag so it launches directly; if you skip it, open the app the first time via
+**right-click → Open** (or **System Settings → Privacy & Security → Open Anyway**).
+
 ## Build & run
 
 Development run:
