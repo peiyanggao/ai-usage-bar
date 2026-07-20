@@ -397,7 +397,26 @@ final class UsageView: NSView {
 // MARK: - Codex app-server client (JSON-RPC over stdio)
 
 final class CodexClient {
-    static let executablePath = "/Applications/Codex.app/Contents/Resources/codex"
+    /// Locate a usable `codex` binary. Codex moved from Codex.app into ChatGPT.app
+    /// and also ships as an npm CLI, so try several known locations plus $PATH.
+    /// Override with the CODEX_PATH environment variable.
+    static func resolveExecutable() -> String? {
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if let env = ProcessInfo.processInfo.environment["CODEX_PATH"], !env.isEmpty {
+            candidates.append(env)
+        }
+        candidates.append("/Applications/Codex.app/Contents/Resources/codex")
+        candidates.append("/Applications/ChatGPT.app/Contents/Resources/codex")
+        candidates.append((NSHomeDirectory() as NSString).appendingPathComponent(".npm-global/bin/codex"))
+        if let path = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in path.split(separator: ":") {
+                candidates.append((String(dir) as NSString).appendingPathComponent("codex"))
+            }
+        }
+        candidates.append(contentsOf: ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"])
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
 
     private let queue = DispatchQueue(label: "ClaudeUsageBar.CodexClient")
     private var process: Process?
@@ -411,7 +430,7 @@ final class CodexClient {
         case notInstalled, stopped, exited(Int32), invalid, rpc(String), parse
         var errorDescription: String? {
             switch self {
-            case .notInstalled: return "未找到 /Applications/Codex.app"
+            case .notInstalled: return "未找到 codex（Codex.app / ChatGPT.app / CLI）"
             case .stopped: return "Codex app-server 未运行"
             case .exited(let s): return "Codex app-server 退出（\(s)）"
             case .invalid: return "Codex 返回无效响应"
@@ -448,10 +467,10 @@ final class CodexClient {
 
     private func startIfNeeded() throws {
         if let process, process.isRunning { return }
-        guard FileManager.default.isExecutableFile(atPath: Self.executablePath) else { throw CodexError.notInstalled }
+        guard let exe = Self.resolveExecutable() else { throw CodexError.notInstalled }
         let process = Process()
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: Self.executablePath)
+        process.executableURL = URL(fileURLWithPath: exe)
         process.arguments = ["app-server", "--listen", "stdio://"]
         process.standardInput = inPipe
         process.standardOutput = outPipe
@@ -548,12 +567,31 @@ final class CodexClient {
             return W(used: used,
                      reset: int(v["resetsAt"]).map { Date(timeIntervalSince1970: TimeInterval($0)) },
                      dur: int(v["windowDurationMins"]))
-        }.sorted { ($0.dur ?? .max) < ($1.dur ?? .max) }
-        guard windows.count >= 2 else { throw CodexError.parse }
+        }
+        // Codex may return only one window now (e.g. weekly-only with secondary=null),
+        // so accept 1+. Classify each by its window duration: <= 6h is the 5-hour
+        // window, anything longer is the weekly limit.
+        guard !windows.isEmpty else { throw CodexError.parse }
 
         var snap = UsageSnapshot()
-        snap.fiveHour = UsageWindow(title: "5 小时", usedPercent: Double(windows[0].used), resetsAt: windows[0].reset)
-        snap.weekly = UsageWindow(title: "周限额", usedPercent: Double(windows[1].used), resetsAt: windows[1].reset)
+        for w in windows {
+            guard let d = w.dur else { continue }
+            if d <= 360 {
+                snap.fiveHour = UsageWindow(title: "5 小时", usedPercent: Double(w.used), resetsAt: w.reset)
+            } else {
+                snap.weekly = UsageWindow(title: "周限额", usedPercent: Double(w.used), resetsAt: w.reset)
+            }
+        }
+        // Fallback when durations are missing: shortest -> 5h, next -> weekly.
+        if snap.fiveHour == nil, snap.weekly == nil {
+            let sorted = windows.sorted { ($0.dur ?? .max) < ($1.dur ?? .max) }
+            if let first = sorted.first {
+                snap.fiveHour = UsageWindow(title: "5 小时", usedPercent: Double(first.used), resetsAt: first.reset)
+            }
+            if sorted.count > 1 {
+                snap.weekly = UsageWindow(title: "周限额", usedPercent: Double(sorted[1].used), resetsAt: sorted[1].reset)
+            }
+        }
         return snap
     }
 
@@ -802,6 +840,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
     private var timer: Timer?
     private var isRefreshing = false
     private var snapshot: UsageSnapshot?
+    private var codexSnapshot: UsageSnapshot?
+    private var claudeError: String?
+    private var codexError: String?
     private let demo: Bool
 
     init(demo: Bool = false) {
@@ -828,20 +869,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         let claude = DemoData.claude()
         let codex = DemoData.codex()
         snapshot = claude
+        codexSnapshot = codex
         menuUsageView.snapshot = claude
         touchUsageView.claude = claude
         touchUsageView.codex = codex
-        updateStatusItem(with: claude)
+        updateStatusItem()
     }
 
     func applicationWillTerminate(_ note: Notification) { timer?.invalidate(); codexClient.stop() }
 
     private func configureStatusItem() {
-        guard let button = statusItem.button else { return }
-        button.image = NSImage(systemSymbolName: "battery.75percent", accessibilityDescription: "Claude 剩余额度")
-        button.imagePosition = .imageTrailing
-        button.title = "Claude --% "
-        button.toolTip = "Claude 剩余额度"
+        guard statusItem.button != nil else { return }
+        updateStatusItem()
     }
 
     private func configureMenu() {
@@ -935,18 +974,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                 switch result {
                 case .success(let newSnapshot):
                     self.snapshot = newSnapshot
+                    self.claudeError = nil
                     self.menuUsageView.snapshot = newSnapshot
                     self.touchUsageView.claude = newSnapshot
-                    self.updateStatusItem(with: newSnapshot)
+                    self.updateStatusItem()
                 case .failure(let error):
                     self.touchUsageView.claudeStatus = "读取失败"
-                    guard oldSnapshot == nil else {
-                        self.statusItem.button?.toolTip = "刷新失败：\(error.localizedDescription)"
-                        return
+                    self.claudeError = error.localizedDescription
+                    self.updateStatusItem()
+                    if oldSnapshot == nil {
+                        self.menuUsageView.statusText = "读取失败：\(error.localizedDescription)"
                     }
-                    self.menuUsageView.statusText = "读取失败：\(error.localizedDescription)"
-                    self.statusItem.button?.title = "Claude ! "
-                    self.statusItem.button?.toolTip = error.localizedDescription
                 }
             }
         }
@@ -957,8 +995,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                 defer { group.leave() }
                 guard let self else { return }
                 switch result {
-                case .success(let snap): self.touchUsageView.codex = snap
-                case .failure(let error): self.touchUsageView.codexStatus = error.localizedDescription
+                case .success(let snap):
+                    self.codexSnapshot = snap
+                    self.codexError = nil
+                    self.touchUsageView.codex = snap
+                    self.updateStatusItem()
+                case .failure(let error):
+                    self.codexError = error.localizedDescription
+                    self.touchUsageView.codexStatus = error.localizedDescription
+                    self.updateStatusItem()
                 }
             }
         }
@@ -966,13 +1011,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         group.notify(queue: .main) { [weak self] in self?.isRefreshing = false }
     }
 
-    private func updateStatusItem(with snapshot: UsageSnapshot) {
-        let five = snapshot.fiveHour?.remainingPercent
-        let week = snapshot.weekly?.remainingPercent
-        statusItem.button?.image = NSImage(systemSymbolName: Self.batterySymbol(for: five ?? 0),
-                                           accessibilityDescription: "Claude 剩余额度")
-        statusItem.button?.title = "Claude \(five.map { "\($0)%" } ?? "--") "
-        statusItem.button?.toolTip = "Claude 剩余额度：5 小时 \(five.map { "\($0)%" } ?? "--")，周 \(week.map { "\($0)%" } ?? "--")"
+    /// Preferred single number to show for a provider: the 5-hour window if it
+    /// exists, otherwise the weekly window (Codex may only expose weekly now).
+    private func headline(_ snap: UsageSnapshot?) -> Int? {
+        snap.flatMap { $0.fiveHour?.remainingPercent ?? $0.weekly?.remainingPercent }
+    }
+
+    private func updateStatusItem() {
+        guard let button = statusItem.button else { return }
+        let title = NSMutableAttributedString()
+        title.append(statusSegment("Claude", remaining: headline(snapshot)))
+        title.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 12)]))
+        title.append(statusSegment("Codex", remaining: headline(codexSnapshot)))
+        button.image = nil
+        button.imagePosition = .noImage
+        button.attributedTitle = title
+        button.toolTip = [tooltip("Claude", snapshot, claudeError),
+                          tooltip("Codex", codexSnapshot, codexError)].joined(separator: "\n")
+    }
+
+    /// One "Label [battery] NN%" chunk for the status bar.
+    private func statusSegment(_ label: String, remaining: Int?) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let textFont = NSFont.systemFont(ofSize: 12)
+        out.append(NSAttributedString(string: label + " ", attributes: [.font: textFont]))
+        if let remaining {
+            if let base = NSImage(systemSymbolName: Self.batterySymbol(for: remaining), accessibilityDescription: nil) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+                let img = base.withSymbolConfiguration(cfg) ?? base
+                img.isTemplate = true
+                let att = NSTextAttachment()
+                att.image = img
+                att.bounds = CGRect(x: 0, y: -2.5, width: img.size.width, height: img.size.height)
+                out.append(NSAttributedString(attachment: att))
+            }
+            out.append(NSAttributedString(
+                string: " \(remaining)%",
+                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]))
+        } else {
+            out.append(NSAttributedString(string: "--", attributes: [.font: textFont]))
+        }
+        return out
+    }
+
+    private func tooltip(_ label: String, _ snap: UsageSnapshot?, _ error: String?) -> String {
+        if let snap, snap.fiveHour != nil || snap.weekly != nil {
+            let five = snap.fiveHour?.remainingPercent.description.appending("%") ?? "--"
+            let week = snap.weekly?.remainingPercent.description.appending("%") ?? "--"
+            return "\(label)：5 小时 \(five)，周 \(week)"
+        }
+        return "\(label)：\(error ?? "读取中…")"
     }
 
     static func batterySymbol(for remaining: Int) -> String {
