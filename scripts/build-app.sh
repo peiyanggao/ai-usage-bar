@@ -31,9 +31,25 @@ cd "$ROOT"
 swift build -c release "${SDK_ARGS[@]}" "${SANDBOX_ARGS[@]}"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/.build/release/AIUsageBar" "$APP/Contents/MacOS/AIUsageBar"
 cp "$ROOT/App/Info.plist" "$APP/Contents/Info.plist"
+
+# Build the app icon (.icns) from the binary's icon renderer, cached under build/.
+ICNS="$ROOT/build/AppIcon.icns"
+if [[ ! -f "$ICNS" || "$ROOT/.build/release/AIUsageBar" -nt "$ICNS" ]]; then
+  ICONSET="$(mktemp -d)/AppIcon.iconset"
+  mkdir -p "$ICONSET"
+  BASE="$(mktemp -d)/icon_1024.png"
+  AI_USAGE_ICON="$BASE" "$ROOT/.build/release/AIUsageBar"
+  for sz in 16 32 128 256 512; do
+    sips -z "$sz" "$sz"          "$BASE" --out "$ICONSET/icon_${sz}x${sz}.png"    >/dev/null
+    sips -z $((sz*2)) $((sz*2))  "$BASE" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET" -o "$ICNS"
+fi
+cp "$ICNS" "$APP/Contents/Resources/AppIcon.icns"
+
 codesign --force --deep --sign "$CODESIGN_IDENTITY" "$APP"
 
 echo "$APP"

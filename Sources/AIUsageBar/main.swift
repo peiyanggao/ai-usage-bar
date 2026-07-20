@@ -11,7 +11,7 @@ enum Config {
     static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
     static let oauthBeta = "oauth-2025-04-20"
     static let refreshSkew: TimeInterval = 120
-    static let pollInterval: TimeInterval = 60
+    static let pollInterval: TimeInterval = 180
 }
 
 // MARK: - Keychain (shared with Claude Code)
@@ -154,10 +154,17 @@ struct UsageSnapshot {
 final class UsageClient {
     let tokens = TokenManager()
 
+    /// Back off after the usage endpoint returns 429 so polling doesn't keep the
+    /// account-level rate limit hot (which would prevent it ever recovering).
+    private var cooldownUntil = Date.distantPast
+
     enum FetchError: LocalizedError {
-        case http(Int, String)
+        case http(Int, String), rateLimited
         var errorDescription: String? {
-            switch self { case .http(let c, _): return "请求失败（HTTP \(c)）" }
+            switch self {
+            case .http(let c, _): return "请求失败（HTTP \(c)）"
+            case .rateLimited: return "用量接口限流，稍后自动重试"
+            }
         }
     }
 
@@ -169,6 +176,7 @@ final class UsageClient {
     }
 
     private func fetch() throws -> UsageSnapshot {
+        if Date() < cooldownUntil { throw FetchError.rateLimited }
         let token = try tokens.ensureValidToken()
         var data = try get(token: token)
         if data == nil {
@@ -184,8 +192,14 @@ final class UsageClient {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue(Config.oauthBeta, forHTTPHeaderField: "anthropic-beta")
         let (data, resp) = try syncRequest(req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let http = resp as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
         if code == 401 { return nil }
+        if code == 429 {
+            let retry = (http?.value(forHTTPHeaderField: "Retry-After")).flatMap(Double.init) ?? 300
+            cooldownUntil = Date().addingTimeInterval(max(120, retry))
+            throw FetchError.rateLimited
+        }
         guard code == 200 else {
             throw FetchError.http(code, String(data: data, encoding: .utf8) ?? "")
         }
@@ -498,7 +512,7 @@ final class CodexClient {
     private func initializeIfNeeded(_ completion: @escaping (Result<Void, Error>) -> Void) {
         if initialized { completion(.success(())); return }
         let params: [String: Any] = [
-            "clientInfo": ["name": "touchbar-claude-usage", "title": "Claude Usage Bar", "version": "0.1.0"],
+            "clientInfo": ["name": "ai-usage-bar", "title": "AI Usage Bar", "version": "0.1.0"],
             "capabilities": [:],
         ]
         sendRequest(method: "initialize", params: params) { result in
@@ -694,6 +708,77 @@ final class DualTouchBarView: NSView {
     }
 }
 
+// MARK: - Dual dropdown view (Claude Code | Codex, side by side)
+
+final class DualUsageView: NSView {
+    var claude: UsageSnapshot? { didSet { needsDisplay = true } }
+    var codex: UsageSnapshot? { didSet { needsDisplay = true } }
+    var claudeStatus = "正在读取额度…" { didSet { needsDisplay = true } }
+    var codexStatus = "正在读取额度…" { didSet { needsDisplay = true } }
+
+    private let df: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M/d HH:mm"
+        return f
+    }()
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let midX = bounds.midX
+        drawColumn(title: "Claude Code", snap: claude, status: claudeStatus,
+                   rect: NSRect(x: 0, y: 0, width: midX, height: bounds.height))
+        NSColor.separatorColor.setFill()
+        NSRect(x: midX - 0.5, y: 14, width: 1, height: bounds.height - 28).fill()
+        drawColumn(title: "Codex", snap: codex, status: codexStatus,
+                   rect: NSRect(x: midX, y: 0, width: bounds.width - midX, height: bounds.height))
+    }
+
+    private func drawColumn(title: String, snap: UsageSnapshot?, status: String, rect: NSRect) {
+        let inset: CGFloat = 16
+        let x = rect.minX + inset
+        let w = rect.width - inset * 2
+        drawText(title, in: NSRect(x: x, y: 12, width: w, height: 18),
+                 font: .systemFont(ofSize: 12, weight: .bold), color: .labelColor, alignment: .left)
+
+        guard let snap, snap.fiveHour != nil || snap.weekly != nil else {
+            drawText(status, in: NSRect(x: x, y: rect.midY - 8, width: w, height: 16),
+                     font: .systemFont(ofSize: 11), color: .secondaryLabelColor, alignment: .left)
+            return
+        }
+        let rows: [(String, UsageWindow?)] = [("5 小时", snap.fiveHour), ("周限额", snap.weekly)]
+        let rowH: CGFloat = 27
+        let top: CGFloat = 40
+        for (i, r) in rows.enumerated() {
+            drawRow(tag: r.0, usage: r.1, rect: NSRect(x: x, y: top + CGFloat(i) * rowH, width: w, height: rowH))
+        }
+    }
+
+    private func drawRow(tag: String, usage: UsageWindow?, rect: NSRect) {
+        let tagW: CGFloat = 46
+        let detailW: CGFloat = 150
+        let spacing: CGFloat = 6
+        drawText(tag, in: NSRect(x: rect.minX, y: rect.minY + 3, width: tagW, height: 16),
+                 font: .systemFont(ofSize: 11, weight: .semibold), color: .labelColor, alignment: .left)
+        let barRect = NSRect(x: rect.minX + tagW + spacing, y: rect.minY + 6,
+                             width: rect.width - tagW - detailW - spacing * 2, height: 11)
+        Seg.draw(in: barRect, remaining: usage?.remainingPercent ?? 0, count: 16, gap: 2, hasData: usage != nil)
+
+        let detail: String
+        if let usage {
+            let reset = usage.resetsAt.map { "重置 " + df.string(from: $0) } ?? "重置未知"
+            detail = "\(usage.remainingPercent)% · \(reset)"
+        } else {
+            detail = "无数据"
+        }
+        drawText(detail, in: NSRect(x: barRect.maxX + spacing, y: rect.minY + 3, width: detailW, height: 16),
+                 font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                 color: .secondaryLabelColor, alignment: .right)
+    }
+}
+
 // MARK: - Demo data (for screenshots / preview)
 
 enum DemoData {
@@ -778,9 +863,10 @@ enum Screenshot {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
 
-        // Dropdown: the two-row segmented bars from the menu.
-        let dropdown = UsageView(frame: NSRect(x: 0, y: 0, width: 460, height: 104))
-        dropdown.snapshot = DemoData.claude()
+        // Dropdown: Claude Code | Codex side by side, two rows each.
+        let dropdown = DualUsageView(frame: NSRect(x: 0, y: 0, width: 660, height: 112))
+        dropdown.claude = DemoData.claude()
+        dropdown.codex = DemoData.codex()
         write(CanvasView(content: dropdown, background: .windowBackgroundColor),
               to: dir, name: "dropdown.png")
 
@@ -827,6 +913,77 @@ enum Screenshot {
     }
 }
 
+// MARK: - App icon rendering
+
+/// Draws the app icon: a graphite rounded-square with a green segmented battery.
+final class AppIconView: NSView {
+    override var isFlipped: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds
+        let s = r.width
+
+        // Rounded-square background with a vertical graphite gradient (Apple's
+        // superellipse-ish corner radius is ~22.37% of the icon size).
+        let corner = s * 0.2237
+        let bg = NSBezierPath(roundedRect: r, xRadius: corner, yRadius: corner)
+        bg.addClip()
+        let gradient = NSGradient(colors: [
+            NSColor(calibratedRed: 0.20, green: 0.23, blue: 0.27, alpha: 1),
+            NSColor(calibratedRed: 0.09, green: 0.10, blue: 0.13, alpha: 1),
+        ])
+        gradient?.draw(in: bg, angle: -90)
+
+        // Battery body, centered.
+        let bodyW = s * 0.60, bodyH = s * 0.34
+        let bodyRect = NSRect(x: r.midX - bodyW / 2 - s * 0.02,
+                              y: r.midY - bodyH / 2, width: bodyW, height: bodyH)
+        let bodyCorner = bodyH * 0.26
+        let line = s * 0.028
+
+        // Terminal nub on the right.
+        let nubW = s * 0.035, nubH = bodyH * 0.42
+        let nub = NSBezierPath(roundedRect: NSRect(x: bodyRect.maxX + line * 0.9,
+                                                   y: r.midY - nubH / 2, width: nubW, height: nubH),
+                               xRadius: nubW * 0.4, yRadius: nubW * 0.4)
+        NSColor.white.setFill()
+        nub.fill()
+
+        // Battery outline.
+        let body = NSBezierPath(roundedRect: bodyRect, xRadius: bodyCorner, yRadius: bodyCorner)
+        body.lineWidth = line
+        NSColor.white.setStroke()
+        body.stroke()
+
+        // Inner segments: fill 3 of 4 green.
+        let pad = line * 1.4
+        let inner = bodyRect.insetBy(dx: pad, dy: pad)
+        let count = 4, filled = 3
+        let gap = inner.width * 0.05
+        let segW = (inner.width - CGFloat(count - 1) * gap) / CGFloat(count)
+        for i in 0..<count {
+            let seg = NSRect(x: inner.minX + CGFloat(i) * (segW + gap), y: inner.minY,
+                             width: segW, height: inner.height)
+            let p = NSBezierPath(roundedRect: seg, xRadius: segW * 0.22, yRadius: segW * 0.22)
+            (i < filled ? NSColor.systemGreen : NSColor(white: 1, alpha: 0.18)).setFill()
+            p.fill()
+        }
+    }
+}
+
+enum AppIcon {
+    /// Render the icon at `size`px into a PNG at `path`.
+    static func render(to path: String, size: CGFloat = 1024) {
+        let view = AppIconView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: URL(fileURLWithPath: path))
+        FileHandle.standardError.write(Data("Rendered app icon to \(path)\n".utf8))
+    }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouchBarDelegate {
@@ -834,7 +991,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
     private let codexClient = CodexClient()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
-    private let menuUsageView = UsageView(frame: NSRect(x: 0, y: 0, width: 460, height: 104))
+    private let menuUsageView = DualUsageView(frame: NSRect(x: 0, y: 0, width: 660, height: 112))
     private let touchUsageView = DualTouchBarView(frame: NSRect(x: 0, y: 0, width: 660, height: 30))
     private var touchBarPanel: TouchBarHostPanel?
     private var timer: Timer?
@@ -870,7 +1027,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         let codex = DemoData.codex()
         snapshot = claude
         codexSnapshot = codex
-        menuUsageView.snapshot = claude
+        menuUsageView.claude = claude
+        menuUsageView.codex = codex
         touchUsageView.claude = claude
         touchUsageView.codex = codex
         updateStatusItem()
@@ -898,7 +1056,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         touchBarItem.target = self
         menu.addItem(touchBarItem)
 
-        let quitItem = NSMenuItem(title: "退出 Claude Usage Bar", action: #selector(quit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出 AI Usage Bar", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         statusItem.menu = menu
@@ -960,7 +1118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         isRefreshing = true
         let oldSnapshot = snapshot
         if oldSnapshot == nil {
-            menuUsageView.statusText = "正在读取额度…"
+            menuUsageView.claudeStatus = "正在读取额度…"
             touchUsageView.claudeStatus = "读取中…"
         }
 
@@ -975,7 +1133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                 case .success(let newSnapshot):
                     self.snapshot = newSnapshot
                     self.claudeError = nil
-                    self.menuUsageView.snapshot = newSnapshot
+                    self.menuUsageView.claude = newSnapshot
                     self.touchUsageView.claude = newSnapshot
                     self.updateStatusItem()
                 case .failure(let error):
@@ -983,7 +1141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                     self.claudeError = error.localizedDescription
                     self.updateStatusItem()
                     if oldSnapshot == nil {
-                        self.menuUsageView.statusText = "读取失败：\(error.localizedDescription)"
+                        self.menuUsageView.claudeStatus = "读取失败：\(error.localizedDescription)"
                     }
                 }
             }
@@ -999,10 +1157,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                     self.codexSnapshot = snap
                     self.codexError = nil
                     self.touchUsageView.codex = snap
+                    self.menuUsageView.codex = snap
                     self.updateStatusItem()
                 case .failure(let error):
                     self.codexError = error.localizedDescription
                     self.touchUsageView.codexStatus = error.localizedDescription
+                    self.menuUsageView.codexStatus = "读取失败：\(error.localizedDescription)"
                     self.updateStatusItem()
                 }
             }
@@ -1011,18 +1171,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         group.notify(queue: .main) { [weak self] in self?.isRefreshing = false }
     }
 
-    /// Preferred single number to show for a provider: the 5-hour window if it
-    /// exists, otherwise the weekly window (Codex may only expose weekly now).
-    private func headline(_ snap: UsageSnapshot?) -> Int? {
-        snap.flatMap { $0.fiveHour?.remainingPercent ?? $0.weekly?.remainingPercent }
+    /// Headline window for a provider: prefer the 5-hour window; fall back to
+    /// weekly (Codex may only expose the weekly window). Returns the remaining
+    /// percent plus a short tag ("5h" / "周") so the status bar can label which
+    /// window each number represents.
+    private func headlineWindow(_ snap: UsageSnapshot?) -> (remaining: Int, tag: String)? {
+        guard let snap else { return nil }
+        if let f = snap.fiveHour { return (f.remainingPercent, "5h") }
+        if let w = snap.weekly { return (w.remainingPercent, "周") }
+        return nil
     }
 
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
         let title = NSMutableAttributedString()
-        title.append(statusSegment("Claude", remaining: headline(snapshot)))
+        title.append(statusSegment("Claude", window: headlineWindow(snapshot)))
         title.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 12)]))
-        title.append(statusSegment("Codex", remaining: headline(codexSnapshot)))
+        title.append(statusSegment("Codex", window: headlineWindow(codexSnapshot)))
         button.image = nil
         button.imagePosition = .noImage
         button.attributedTitle = title
@@ -1030,13 +1195,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                           tooltip("Codex", codexSnapshot, codexError)].joined(separator: "\n")
     }
 
-    /// One "Label [battery] NN%" chunk for the status bar.
-    private func statusSegment(_ label: String, remaining: Int?) -> NSAttributedString {
+    /// One "Label tag [battery] NN%" chunk for the status bar. No explicit text
+    /// color so the menu bar keeps adapting it to light/dark appearance.
+    private func statusSegment(_ label: String, window: (remaining: Int, tag: String)?) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let textFont = NSFont.systemFont(ofSize: 12)
         out.append(NSAttributedString(string: label + " ", attributes: [.font: textFont]))
-        if let remaining {
-            if let base = NSImage(systemSymbolName: Self.batterySymbol(for: remaining), accessibilityDescription: nil) {
+        if let window {
+            out.append(NSAttributedString(
+                string: window.tag + " ",
+                attributes: [.font: NSFont.systemFont(ofSize: 10)]))
+            if let base = NSImage(systemSymbolName: Self.batterySymbol(for: window.remaining), accessibilityDescription: nil) {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
                 let img = base.withSymbolConfiguration(cfg) ?? base
                 img.isTemplate = true
@@ -1046,7 +1215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                 out.append(NSAttributedString(attachment: att))
             }
             out.append(NSAttributedString(
-                string: " \(remaining)%",
+                string: " \(window.remaining)%",
                 attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]))
         } else {
             out.append(NSAttributedString(string: "--", attributes: [.font: textFont]))
@@ -1095,6 +1264,13 @@ if let renderDir = env["AI_USAGE_RENDER"], !renderDir.isEmpty {
     // Offscreen render mode: generate the README screenshots, then exit.
     _ = NSApplication.shared           // initialize AppKit for drawing
     Screenshot.renderAll(toDirectory: renderDir)
+    exit(0)
+}
+
+if let iconPath = env["AI_USAGE_ICON"], !iconPath.isEmpty {
+    // Icon render mode: draw the 1024px app icon PNG, then exit.
+    _ = NSApplication.shared
+    AppIcon.render(to: iconPath)
     exit(0)
 }
 
