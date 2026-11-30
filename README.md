@@ -34,29 +34,66 @@ segmented "battery" bars with remaining percentage and reset time.
 
 ## Connect Gemini in Chrome
 
-Gemini support reads the [Gemini Apps Usage limits page](https://gemini.google.com/usage),
-which shows the usage of your signed-in Google account. Use the bundled app from
-version **0.2.0** or build it from this repository.
+Use **AI Usage Bar.app 0.2.0 or later** and Google Chrome. The app registers the
+local connection. You load the bundled extension manually once per Chrome profile.
+The extension reads the 5-hour and weekly quotas from the signed-in Gemini Apps
+Usage limits page. [中文设置步骤](#中文设置步骤)
 
-1. Open **AI Usage Bar.app** from a permanent location. In the menu bar, choose
-   **连接 Gemini（Chrome）…** → **显示扩展文件夹**. The app registers its Chrome messaging host
-   and reveals the bundled `Gemini Chrome Extension` folder.
-2. In Google Chrome, go to `chrome://extensions`, turn on **Developer mode**, select
-   **Load unpacked**, and choose that folder.
-3. In the same Chrome profile, sign in to Gemini and open or reload
-   [Usage limits](https://gemini.google.com/usage). The extension badge shows **OK**
-   after AI Usage Bar receives your quota.
-4. Keep one Usage limits tab open for the account you want to track. The extension
-   reloads it every 3 minutes. After 8 minutes without a successful sync, the app
-   marks the saved values with `*` in the menu bar and **缓存** in the dropdown.
+1. **Set up the app.** Install and open **AI Usage Bar.app**. In the macOS menu bar,
+   choose **连接 Gemini（Chrome）…** (Connect Gemini), then **显示扩展文件夹**
+   (Show Extension Folder). The app registers the local connection and reveals
+   `Gemini Chrome Extension` in Finder.
+2. **Load the extension in Chrome.** Type `chrome://extensions` into the address bar.
+   Turn on **Developer mode**, then select **Load unpacked**. In the folder picker,
+   press **⌘⇧G**, paste the path below, then select the folder. If you installed the
+   app somewhere else, use the folder revealed in step 1.
 
-The extension recognizes English and Chinese usage pages. If Google shows several
-cards for one window, the bar shows the lowest remaining percentage for that window.
-To refresh immediately, reload the Gemini Usage limits tab. If you move the app
-bundle, repeat step 1 and reload the extension from its new folder.
+   ```text
+   /Applications/AI Usage Bar.app/Contents/Resources/Gemini Chrome Extension
+   ```
 
-This integration covers [Gemini Apps usage limits](https://support.google.com/gemini/answer/16275805).
-Gemini CLI, Antigravity, and the Gemini API have separate quota systems.
+3. **Verify the first sync.** In the same Chrome profile, sign in to Gemini with
+   the Google account you want to track. Open or reload the Usage limits page.
+   In Chrome's extensions menu, pin **AI Usage Bar — Gemini** to see its **OK**
+   badge after a successful sync. Open the AI Usage Bar dropdown to see the 5-hour
+   and weekly quotas. [Gemini Usage limits](https://gemini.google.com/usage)
+
+Keep one signed-in Usage limits tab open for automatic updates, about every
+3 minutes. Reload the tab for an immediate update. After 8 minutes without a
+successful sync, the bar marks the saved reading with `*` and the dropdown
+shows **缓存** (cached).
+
+If the badge shows **!**, choose **连接 Gemini（Chrome）…** again, then reload the
+usage tab. If you moved the app, reload the extension from its new folder too.
+The extension supports English and Chinese usage pages. When Gemini shows multiple
+cards for the same window, the bar displays the lowest remaining percentage.
+Gemini CLI, Antigravity, and the Gemini API have separate quotas.
+[Gemini Apps limits](https://support.google.com/gemini/answer/16275805)
+
+### 中文设置步骤
+
+请使用 **AI Usage Bar 0.2.0 或更新版本**。应用会注册本地连接，
+Chrome 扩展需要在你使用的浏览器个人资料里手动加载一次。
+
+1. **注册本地连接。** 打开 AI Usage Bar，从 macOS 菜单栏选择
+   **连接 Gemini（Chrome）… → 显示扩展文件夹**。
+2. **在 Chrome 加载扩展。** 在地址栏输入 `chrome://extensions`，开启
+   **开发者模式**，点击 **加载已解压的扩展程序**。在文件选择窗口按 **⌘⇧G**，
+   粘贴下面的路径并选择该文件夹。如果你把应用装在其他位置，请选第 1 步
+   在 Finder 中显示的 `Gemini Chrome Extension` 文件夹。
+
+   ```text
+   /Applications/AI Usage Bar.app/Contents/Resources/Gemini Chrome Extension
+   ```
+
+3. **确认同步。** 在同一个 Chrome 个人资料中，登录你要追踪的 Google 账号，
+   打开或刷新 Gemini 用量页。可以在 Chrome 的扩展程序菜单中固定
+   **AI Usage Bar — Gemini**，看到 **OK** 后，再打开 AI Usage Bar 的下拉面板
+   查看 **5 小时**和**每周**剩余额度。 [Gemini 用量页](https://gemini.google.com/usage)
+
+保留一个已登录的用量标签页，约每 3 分钟自动同步一次；手动刷新该页可立即同步。
+超过 8 分钟没有同步时，菜单栏会用 `*` 标记上次读取的额度，下拉面板会显示 **缓存**。
+如果扩展图标显示 **!**，重新点击 **连接 Gemini（Chrome）…**，然后刷新用量页。
 
 ## How it works
 
