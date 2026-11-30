@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "AI Usage Bar — Gemini",
+  "version": "1.0.0",
+  "description": "Syncs the 5-hour and weekly limits from your Gemini Usage limits tab to AI Usage Bar.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0HrkRlS6Wab4Pdlv5+ykxwReI4OFH05QB/vOO+WFyy50C2GD/Gnvv5B+w77xInDCv1l1ygQPG3An4zpoirHTIuwc30miSWg8elvfMmTvkDvciE9M526vT8YOVHTAlHrBa6U7pafzmBXfFmSdJcPmylN/X3CiCnde9Cm0a2rkW+P+z9CJ33w1cCR6bjtVK+vncPzzmGRdBtEY16lQkkLtIMmqkMsuE8ceHbEQ57yRZsJJdItIYa5TIJdkfg3AaZZFEx74ejHOjoo1KpAIro/9jY/zXT3ss6qpySYrG/pncLC2YTmIRcKX44ny7v/RHR/VeFejEW0qteJUPStsj+NzswIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Open Gemini Usage limits" },
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/usage*", "https://gemini.google.com/u/*/usage*"],
+      "js": ["quota.js", "content.js"]
+    }
+  ]
+}

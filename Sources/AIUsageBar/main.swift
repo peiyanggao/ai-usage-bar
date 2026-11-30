@@ -139,6 +139,7 @@ struct UsageWindow {
     var title: String
     var usedPercent: Double
     var resetsAt: Date?
+    var resetLabel: String? = nil
     var remainingPercent: Int { max(0, min(100, Int((100 - usedPercent).rounded()))) }
 }
 
@@ -147,6 +148,19 @@ struct UsageSnapshot {
     var weekly: UsageWindow?
     var weeklyOpus: UsageWindow?
     var fetchedAt = Date()
+}
+
+struct ProviderUsage {
+    let label: String
+    let snapshot: UsageSnapshot?
+    var status = "正在读取额度…"
+    var stale = false
+
+    var headline: (remaining: Int, tag: String)? {
+        if let window = snapshot?.fiveHour { return (window.remainingPercent, "5h") }
+        if let window = snapshot?.weekly { return (window.remainingPercent, "周") }
+        return nil
+    }
 }
 
 // MARK: - Usage client
@@ -646,39 +660,37 @@ func drawText(_ text: String, in rect: NSRect, font: NSFont, color: NSColor, ali
     text.draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
 }
 
-// MARK: - Dual Touch Bar view (Claude Code | Codex)
+// MARK: - Touch Bar view
 
-final class DualTouchBarView: NSView {
-    var claude: UsageSnapshot? { didSet { needsDisplay = true } }
-    var codex: UsageSnapshot? { didSet { needsDisplay = true } }
-    var claudeStatus = "读取中…" { didSet { needsDisplay = true } }
-    var codexStatus = "读取中…" { didSet { needsDisplay = true } }
+final class ProviderTouchBarView: NSView {
+    var providers: [ProviderUsage] = [] { didSet { needsDisplay = true } }
 
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let dividerX = bounds.midX
-        let inset: CGFloat = 8
-        drawSide(title: "Claude Code", snap: claude, status: claudeStatus,
-                 rect: NSRect(x: inset, y: 0, width: dividerX - inset - 6, height: bounds.height))
-
-        NSColor.tertiaryLabelColor.setFill()
-        NSRect(x: dividerX - 0.5, y: 6, width: 1, height: bounds.height - 12).fill()
-
-        drawSide(title: "Codex", snap: codex, status: codexStatus,
-                 rect: NSRect(x: dividerX + 6, y: 0, width: bounds.width - dividerX - 6 - inset, height: bounds.height))
+        guard !providers.isEmpty else { return }
+        let width = bounds.width / CGFloat(providers.count)
+        for (index, provider) in providers.enumerated() {
+            let x = CGFloat(index) * width
+            if index > 0 {
+                NSColor.tertiaryLabelColor.setFill()
+                NSRect(x: x - 0.5, y: 6, width: 1, height: bounds.height - 12).fill()
+            }
+            drawSide(provider, rect: NSRect(x: x + 8, y: 0, width: width - 16, height: bounds.height))
+        }
     }
 
-    private func drawSide(title: String, snap: UsageSnapshot?, status: String, rect: NSRect) {
-        let headerW: CGFloat = 74
+    private func drawSide(_ provider: ProviderUsage, rect: NSRect) {
+        let headerW: CGFloat = 72
+        let title = provider.label + (provider.stale ? "*" : "")
         drawText(title, in: NSRect(x: rect.minX, y: rect.midY - 8, width: headerW, height: 16),
                  font: .systemFont(ofSize: 11, weight: .bold), color: .labelColor, alignment: .left)
 
         let bodyX = rect.minX + headerW + 6
         let bodyW = rect.maxX - bodyX
-        guard let snap, (snap.fiveHour != nil || snap.weekly != nil) else {
-            drawText(status, in: NSRect(x: bodyX, y: rect.midY - 8, width: bodyW, height: 16),
+        guard let snap = provider.snapshot, provider.headline != nil else {
+            drawText(provider.status, in: NSRect(x: bodyX, y: rect.midY - 8, width: bodyW, height: 16),
                      font: .systemFont(ofSize: 10), color: .secondaryLabelColor, alignment: .left)
             return
         }
@@ -695,26 +707,25 @@ final class DualTouchBarView: NSView {
 
     private func drawMiniRow(tag: String, usage: UsageWindow?, rect: NSRect) {
         let tagW: CGFloat = 20
-        let pctW: CGFloat = 40
+        let pctW: CGFloat = 30
         let spacing: CGFloat = 5
         drawText(tag, in: NSRect(x: rect.minX, y: rect.minY - 1, width: tagW, height: rect.height + 2),
                  font: .systemFont(ofSize: 9, weight: .medium), color: .secondaryLabelColor, alignment: .left)
         let barRect = NSRect(x: rect.minX + tagW + spacing, y: rect.minY + 1,
                              width: rect.width - tagW - pctW - spacing * 2, height: rect.height - 2)
-        Seg.draw(in: barRect, remaining: usage?.remainingPercent ?? 0, count: 8, gap: 2, hasData: usage != nil)
+        if barRect.width > 16 {
+            Seg.draw(in: barRect, remaining: usage?.remainingPercent ?? 0, count: 8, gap: 2, hasData: usage != nil)
+        }
         let pct = usage.map { "\($0.remainingPercent)%" } ?? "--"
-        drawText(pct, in: NSRect(x: barRect.maxX + spacing, y: rect.minY - 1, width: pctW, height: rect.height + 2),
+        drawText(pct, in: NSRect(x: rect.maxX - pctW, y: rect.minY - 1, width: pctW, height: rect.height + 2),
                  font: .monospacedDigitSystemFont(ofSize: 9, weight: .regular), color: .secondaryLabelColor, alignment: .right)
     }
 }
 
-// MARK: - Dual dropdown view (Claude Code | Codex, side by side)
+// MARK: - Dropdown view
 
-final class DualUsageView: NSView {
-    var claude: UsageSnapshot? { didSet { needsDisplay = true } }
-    var codex: UsageSnapshot? { didSet { needsDisplay = true } }
-    var claudeStatus = "正在读取额度…" { didSet { needsDisplay = true } }
-    var codexStatus = "正在读取额度…" { didSet { needsDisplay = true } }
+final class ProviderUsageView: NSView {
+    var providers: [ProviderUsage] = [] { didSet { needsDisplay = true } }
 
     private let df: DateFormatter = {
         let f = DateFormatter()
@@ -727,55 +738,60 @@ final class DualUsageView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let midX = bounds.midX
-        drawColumn(title: "Claude Code", snap: claude, status: claudeStatus,
-                   rect: NSRect(x: 0, y: 0, width: midX, height: bounds.height))
-        NSColor.separatorColor.setFill()
-        NSRect(x: midX - 0.5, y: 14, width: 1, height: bounds.height - 28).fill()
-        drawColumn(title: "Codex", snap: codex, status: codexStatus,
-                   rect: NSRect(x: midX, y: 0, width: bounds.width - midX, height: bounds.height))
+        guard !providers.isEmpty else { return }
+        let width = bounds.width / CGFloat(providers.count)
+        for (index, provider) in providers.enumerated() {
+            let x = CGFloat(index) * width
+            if index > 0 {
+                NSColor.separatorColor.setFill()
+                NSRect(x: x - 0.5, y: 14, width: 1, height: bounds.height - 28).fill()
+            }
+            drawColumn(provider, rect: NSRect(x: x, y: 0, width: width, height: bounds.height))
+        }
     }
 
-    private func drawColumn(title: String, snap: UsageSnapshot?, status: String, rect: NSRect) {
+    private func drawColumn(_ provider: ProviderUsage, rect: NSRect) {
         let inset: CGFloat = 16
         let x = rect.minX + inset
         let w = rect.width - inset * 2
-        drawText(title, in: NSRect(x: x, y: 12, width: w, height: 18),
+        drawText(provider.label, in: NSRect(x: x, y: 12, width: w, height: 18),
                  font: .systemFont(ofSize: 12, weight: .bold), color: .labelColor, alignment: .left)
+        if provider.stale, let snapshot = provider.snapshot {
+            drawText("缓存 · \(df.string(from: snapshot.fetchedAt))",
+                     in: NSRect(x: x, y: 13, width: w, height: 16),
+                     font: .systemFont(ofSize: 10), color: .secondaryLabelColor, alignment: .right)
+        }
 
-        guard let snap, snap.fiveHour != nil || snap.weekly != nil else {
-            drawText(status, in: NSRect(x: x, y: rect.midY - 8, width: w, height: 16),
+        guard let snap = provider.snapshot, provider.headline != nil else {
+            drawText(provider.status, in: NSRect(x: x, y: rect.midY - 8, width: w, height: 16),
                      font: .systemFont(ofSize: 11), color: .secondaryLabelColor, alignment: .left)
             return
         }
         let rows: [(String, UsageWindow?)] = [("5 小时", snap.fiveHour), ("周限额", snap.weekly)]
-        let rowH: CGFloat = 27
-        let top: CGFloat = 40
+        let rowH: CGFloat = 45
+        let top: CGFloat = 37
         for (i, r) in rows.enumerated() {
             drawRow(tag: r.0, usage: r.1, rect: NSRect(x: x, y: top + CGFloat(i) * rowH, width: w, height: rowH))
         }
     }
 
     private func drawRow(tag: String, usage: UsageWindow?, rect: NSRect) {
-        let tagW: CGFloat = 46
-        let detailW: CGFloat = 150
-        let spacing: CGFloat = 6
-        drawText(tag, in: NSRect(x: rect.minX, y: rect.minY + 3, width: tagW, height: 16),
+        let labelRect = NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: 16)
+        drawText(tag, in: labelRect,
                  font: .systemFont(ofSize: 11, weight: .semibold), color: .labelColor, alignment: .left)
-        let barRect = NSRect(x: rect.minX + tagW + spacing, y: rect.minY + 6,
-                             width: rect.width - tagW - detailW - spacing * 2, height: 11)
-        Seg.draw(in: barRect, remaining: usage?.remainingPercent ?? 0, count: 16, gap: 2, hasData: usage != nil)
-
-        let detail: String
-        if let usage {
-            let reset = usage.resetsAt.map { "重置 " + df.string(from: $0) } ?? "重置未知"
-            detail = "\(usage.remainingPercent)% · \(reset)"
-        } else {
-            detail = "无数据"
-        }
-        drawText(detail, in: NSRect(x: barRect.maxX + spacing, y: rect.minY + 3, width: detailW, height: 16),
+        let percentage = usage.map { "\($0.remainingPercent)% 剩余" } ?? "无数据"
+        drawText(percentage, in: labelRect,
                  font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
                  color: .secondaryLabelColor, alignment: .right)
+        let barRect = NSRect(x: rect.minX, y: rect.minY + 17, width: rect.width, height: 8)
+        Seg.draw(in: barRect, remaining: usage?.remainingPercent ?? 0, count: 16, gap: 2, hasData: usage != nil)
+        if let usage {
+            let reset = usage.resetLabel ?? usage.resetsAt.map { df.string(from: $0) }
+            drawText(reset.map { "重置 " + $0 } ?? "重置未知",
+                     in: NSRect(x: rect.minX, y: rect.minY + 27, width: rect.width, height: 15),
+                     font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                     color: .secondaryLabelColor, alignment: .right)
+        }
     }
 }
 
@@ -801,6 +817,17 @@ enum DemoData {
                                   resetsAt: cal.date(byAdding: .hour, value: 51, to: Date()))
         return snap
     }
+
+    static func gemini() -> UsageSnapshot {
+        UsageSnapshot(fiveHour: UsageWindow(title: "5 小时", usedPercent: 26, resetsAt: nil, resetLabel: "17:30"),
+                      weekly: UsageWindow(title: "周限额", usedPercent: 41, resetsAt: nil, resetLabel: "12月3日 09:15"))
+    }
+
+    static func providers() -> [ProviderUsage] {
+        [ProviderUsage(label: "Claude Code", snapshot: claude()),
+         ProviderUsage(label: "Codex", snapshot: codex()),
+         ProviderUsage(label: "Gemini", snapshot: gemini())]
+    }
 }
 
 // MARK: - Preview canvas / menu-bar preview (for screenshots)
@@ -824,19 +851,9 @@ final class CanvasView: NSView {
     }
 }
 
-/// Draws a faithful preview of the menu-bar item: dual
-/// "Claude 5h [battery] NN%   Codex 5h [battery] NN%" like the real status item.
 final class MenuBarPreview: NSView {
-    var claude: UsageSnapshot?
-    var codex: UsageSnapshot?
+    var providers: [ProviderUsage] = []
     override var isFlipped: Bool { true }
-
-    private func headline(_ snap: UsageSnapshot?) -> (remaining: Int, tag: String)? {
-        guard let snap else { return nil }
-        if let f = snap.fiveHour { return (f.remainingPercent, "5h") }
-        if let w = snap.weekly { return (w.remainingPercent, "周") }
-        return nil
-    }
 
     /// Same layout as AppDelegate.statusSegment but drawn in explicit white so it
     /// reads on the dark preview strip (offscreen has no menu-bar auto-tinting).
@@ -876,10 +893,13 @@ final class MenuBarPreview: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         let title = NSMutableAttributedString()
-        title.append(segment("Claude", window: headline(claude)))
-        title.append(NSAttributedString(string: "     ",
-            attributes: [.font: NSFont.systemFont(ofSize: 13)]))
-        title.append(segment("Codex", window: headline(codex)))
+        for (index, provider) in providers.enumerated() {
+            if index > 0 {
+                title.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 13)]))
+            }
+            let label = provider.label == "Claude Code" ? "Claude" : provider.label
+            title.append(segment(label, window: provider.headline))
+        }
         let size = title.size()
         let x = (bounds.width - size.width) / 2
         let y = (bounds.height - size.height) / 2
@@ -894,23 +914,18 @@ enum Screenshot {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
 
-        // Dropdown: Claude Code | Codex side by side, two rows each.
-        let dropdown = DualUsageView(frame: NSRect(x: 0, y: 0, width: 660, height: 112))
-        dropdown.claude = DemoData.claude()
-        dropdown.codex = DemoData.codex()
+        let providers = DemoData.providers()
+        let dropdown = ProviderUsageView(frame: NSRect(x: 0, y: 0, width: 660, height: 138))
+        dropdown.providers = providers
         write(CanvasView(content: dropdown, background: .windowBackgroundColor),
               to: dir, name: "dropdown.png")
 
-        // Touch Bar: Claude Code | Codex side by side on a black strip.
-        let touch = DualTouchBarView(frame: NSRect(x: 0, y: 0, width: 660, height: 30))
-        touch.claude = DemoData.claude()
-        touch.codex = DemoData.codex()
+        let touch = ProviderTouchBarView(frame: NSRect(x: 0, y: 0, width: 660, height: 30))
+        touch.providers = providers
         write(CanvasView(content: touch, background: .black), to: dir, name: "touchbar.png")
 
-        // Menu bar: dual "Claude 5h [battery] NN%   Codex 5h [battery] NN%" on a dark bar.
-        let menubar = MenuBarPreview(frame: NSRect(x: 0, y: 0, width: 360, height: 28))
-        menubar.claude = DemoData.claude()
-        menubar.codex = DemoData.codex()
+        let menubar = MenuBarPreview(frame: NSRect(x: 0, y: 0, width: 410, height: 28))
+        menubar.providers = providers
         write(CanvasView(content: menubar, background: NSColor(white: 0.13, alpha: 1)),
               to: dir, name: "menubar.png")
 
@@ -1023,13 +1038,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
     private let codexClient = CodexClient()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
-    private let menuUsageView = DualUsageView(frame: NSRect(x: 0, y: 0, width: 660, height: 112))
-    private let touchUsageView = DualTouchBarView(frame: NSRect(x: 0, y: 0, width: 660, height: 30))
+    private let menuUsageView = ProviderUsageView(frame: NSRect(x: 0, y: 0, width: 660, height: 138))
+    private let touchUsageView = ProviderTouchBarView(frame: NSRect(x: 0, y: 0, width: 660, height: 30))
     private var touchBarPanel: TouchBarHostPanel?
     private var timer: Timer?
     private var isRefreshing = false
     private var snapshot: UsageSnapshot?
     private var codexSnapshot: UsageSnapshot?
+    private var geminiSnapshot: UsageSnapshot?
     private var claudeError: String?
     private var codexError: String?
     private let demo: Bool
@@ -1047,6 +1063,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         if demo {
             applyDemo()
         } else {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(geminiDidUpdate(_:)), name: GeminiBridge.notificationName, object: nil,
+                suspensionBehavior: .coalesce)
             refresh()
             timer = Timer.scheduledTimer(withTimeInterval: Config.pollInterval, repeats: true) { [weak self] _ in
                 self?.refresh()
@@ -1055,22 +1074,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
     }
 
     private func applyDemo() {
-        let claude = DemoData.claude()
-        let codex = DemoData.codex()
-        snapshot = claude
-        codexSnapshot = codex
-        menuUsageView.claude = claude
-        menuUsageView.codex = codex
-        touchUsageView.claude = claude
-        touchUsageView.codex = codex
-        updateStatusItem()
+        snapshot = DemoData.claude()
+        codexSnapshot = DemoData.codex()
+        geminiSnapshot = DemoData.gemini()
+        updateUsagePresentation()
     }
 
-    func applicationWillTerminate(_ note: Notification) { timer?.invalidate(); codexClient.stop() }
+    func applicationWillTerminate(_ note: Notification) {
+        timer?.invalidate()
+        codexClient.stop()
+        DistributedNotificationCenter.default().removeObserver(self)
+    }
 
     private func configureStatusItem() {
         guard statusItem.button != nil else { return }
-        updateStatusItem()
+        updateUsagePresentation()
     }
 
     private func configureMenu() {
@@ -1084,6 +1102,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         refreshItem.target = self
         menu.addItem(refreshItem)
 
+        let geminiSetupItem = NSMenuItem(title: "连接 Gemini（Chrome）…", action: #selector(setUpGemini), keyEquivalent: "")
+        geminiSetupItem.target = self
+        geminiSetupItem.isEnabled = !demo
+        menu.addItem(geminiSetupItem)
+
+        let geminiUsageItem = NSMenuItem(title: "打开 Gemini 用量页", action: #selector(openGeminiUsage), keyEquivalent: "")
+        geminiUsageItem.target = self
+        menu.addItem(geminiUsageItem)
+
         let touchBarItem = NSMenuItem(title: "显示 Touch Bar", action: #selector(showTouchBar), keyEquivalent: "t")
         touchBarItem.target = self
         menu.addItem(touchBarItem)
@@ -1094,7 +1121,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         statusItem.menu = menu
     }
 
-    func menuWillOpen(_ menu: NSMenu) { NSApp.activate(ignoringOtherApps: true) }
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshGemini()
+        NSApp.activate(ignoringOtherApps: true)
+    }
     func menuDidClose(_ menu: NSMenu) { showTouchBar() }
 
     private func configureTouchBar() {
@@ -1128,7 +1158,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         return item
     }
 
-    @objc private func refreshFromMenu() { refresh() }
+    @objc private func refreshFromMenu() {
+        if !demo { refresh() }
+    }
+
+    @objc private func setUpGemini() {
+        let alert = NSAlert()
+        let extensionFolder = Bundle.main.resourceURL?.appendingPathComponent("Gemini Chrome Extension", isDirectory: true)
+        guard let extensionFolder, FileManager.default.fileExists(atPath: extensionFolder.path),
+              let executable = Bundle.main.executableURL else {
+            alert.messageText = "需要先打包 AI Usage Bar"
+            alert.informativeText = "运行 scripts/build-app.sh，然后从 build 文件夹打开应用。"
+            alert.runModal()
+            return
+        }
+        do {
+            try GeminiBridge.registerChromeHost(executable: executable)
+            alert.messageText = "在 Chrome 中加载 Gemini 扩展"
+            alert.informativeText = "打开 chrome://extensions，启用「开发者模式」，点击「加载已解压的扩展程序」，并选择 Gemini Chrome Extension 文件夹。然后在 Chrome 中打开已登录的 Gemini 用量页。"
+            alert.addButton(withTitle: "显示扩展文件夹")
+            alert.addButton(withTitle: "关闭")
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([extensionFolder])
+            }
+        } catch {
+            alert.messageText = "无法连接 Chrome"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    @objc private func openGeminiUsage() {
+        let workspace = NSWorkspace.shared
+        if let chrome = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
+            workspace.open([GeminiBridge.usageURL], withApplicationAt: chrome,
+                           configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        } else {
+            workspace.open(GeminiBridge.usageURL)
+        }
+    }
+
+    @objc private func geminiDidUpdate(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.refreshGemini() }
+    }
+
+    private func refreshGemini() {
+        guard !demo else { return }
+        geminiSnapshot = GeminiBridge.readUsage()
+        updateUsagePresentation()
+    }
 
     @objc private func showTouchBar() {
         guard let panel = touchBarPanel, let hostView = panel.contentView else { return }
@@ -1146,13 +1224,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
     }
 
     private func refresh() {
+        refreshGemini()
         guard !isRefreshing else { return }
         isRefreshing = true
-        let oldSnapshot = snapshot
-        if oldSnapshot == nil {
-            menuUsageView.claudeStatus = "正在读取额度…"
-            touchUsageView.claudeStatus = "读取中…"
-        }
 
         let group = DispatchGroup()
 
@@ -1165,17 +1239,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                 case .success(let newSnapshot):
                     self.snapshot = newSnapshot
                     self.claudeError = nil
-                    self.menuUsageView.claude = newSnapshot
-                    self.touchUsageView.claude = newSnapshot
-                    self.updateStatusItem()
                 case .failure(let error):
-                    self.touchUsageView.claudeStatus = "读取失败"
                     self.claudeError = error.localizedDescription
-                    self.updateStatusItem()
-                    if oldSnapshot == nil {
-                        self.menuUsageView.claudeStatus = "读取失败：\(error.localizedDescription)"
-                    }
                 }
+                self.updateUsagePresentation()
             }
         }
 
@@ -1188,43 +1255,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                 case .success(let snap):
                     self.codexSnapshot = snap
                     self.codexError = nil
-                    self.touchUsageView.codex = snap
-                    self.menuUsageView.codex = snap
-                    self.updateStatusItem()
                 case .failure(let error):
                     self.codexError = error.localizedDescription
-                    self.touchUsageView.codexStatus = error.localizedDescription
-                    self.menuUsageView.codexStatus = "读取失败：\(error.localizedDescription)"
-                    self.updateStatusItem()
                 }
+                self.updateUsagePresentation()
             }
         }
 
         group.notify(queue: .main) { [weak self] in self?.isRefreshing = false }
     }
 
-    /// Headline window for a provider: prefer the 5-hour window; fall back to
-    /// weekly (Codex may only expose the weekly window). Returns the remaining
-    /// percent plus a short tag ("5h" / "周") so the status bar can label which
-    /// window each number represents.
-    private func headlineWindow(_ snap: UsageSnapshot?) -> (remaining: Int, tag: String)? {
-        guard let snap else { return nil }
-        if let f = snap.fiveHour { return (f.remainingPercent, "5h") }
-        if let w = snap.weekly { return (w.remainingPercent, "周") }
-        return nil
-    }
-
-    private func updateStatusItem() {
+    private func updateUsagePresentation() {
+        let geminiIsStale = geminiSnapshot.map { Date().timeIntervalSince($0.fetchedAt) >= GeminiBridge.staleAfter } ?? false
+        let providers = [
+            ProviderUsage(label: "Claude Code", snapshot: snapshot,
+                          status: claudeError.map { "读取失败：\($0)" } ?? "正在读取额度…"),
+            ProviderUsage(label: "Codex", snapshot: codexSnapshot,
+                          status: codexError.map { "读取失败：\($0)" } ?? "正在读取额度…"),
+            ProviderUsage(label: "Gemini", snapshot: geminiSnapshot, status: "等待 Chrome 同步", stale: geminiIsStale)
+        ]
+        menuUsageView.providers = providers
+        touchUsageView.providers = providers
         guard let button = statusItem.button else { return }
+
         let title = NSMutableAttributedString()
-        title.append(statusSegment("Claude", window: headlineWindow(snapshot)))
-        title.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 12)]))
-        title.append(statusSegment("Codex", window: headlineWindow(codexSnapshot)))
+        for (index, provider) in providers.enumerated() {
+            if index > 0 {
+                title.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 12)]))
+            }
+            let label = provider.label == "Claude Code" ? "Claude" : provider.label
+            title.append(statusSegment(label + (provider.stale ? "*" : ""), window: provider.headline))
+        }
         button.image = nil
         button.imagePosition = .noImage
         button.attributedTitle = title
-        button.toolTip = [tooltip("Claude", snapshot, claudeError),
-                          tooltip("Codex", codexSnapshot, codexError)].joined(separator: "\n")
+        button.toolTip = providers.map(tooltip).joined(separator: "\n")
     }
 
     /// One "Label tag [battery] NN%" chunk for the status bar. No explicit text
@@ -1255,13 +1320,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         return out
     }
 
-    private func tooltip(_ label: String, _ snap: UsageSnapshot?, _ error: String?) -> String {
-        if let snap, snap.fiveHour != nil || snap.weekly != nil {
+    private func tooltip(_ provider: ProviderUsage) -> String {
+        if let snap = provider.snapshot, provider.headline != nil {
             let five = snap.fiveHour?.remainingPercent.description.appending("%") ?? "--"
             let week = snap.weekly?.remainingPercent.description.appending("%") ?? "--"
-            return "\(label)：5 小时 \(five)，周 \(week)"
+            let stale = provider.stale ? "（缓存）" : ""
+            return "\(provider.label)\(stale)：5 小时 \(five)，周 \(week)"
         }
-        return "\(label)：\(error ?? "读取中…")"
+        return "\(provider.label)：\(provider.status)"
     }
 
     static func batterySymbol(for remaining: Int) -> String {
@@ -1289,6 +1355,10 @@ private extension NSTouchBarItem.Identifier {
 }
 
 // MARK: - Entry
+
+if GeminiBridge.handleChromeInvocation(arguments: CommandLine.arguments) {
+    exit(0)
+}
 
 let env = ProcessInfo.processInfo.environment
 

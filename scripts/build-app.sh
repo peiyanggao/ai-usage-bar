@@ -34,6 +34,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/.build/release/AIUsageBar" "$APP/Contents/MacOS/AIUsageBar"
 cp "$ROOT/App/Info.plist" "$APP/Contents/Info.plist"
+ditto "$ROOT/browser-extension" "$APP/Contents/Resources/Gemini Chrome Extension"
 
 # Build the app icon (.icns) from the binary's icon renderer, cached under build/.
 ICNS="$ROOT/build/AppIcon.icns"
