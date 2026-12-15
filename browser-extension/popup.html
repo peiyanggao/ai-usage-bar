@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AI Usage Bar</title>
+  <style>
+    :root { color-scheme: light dark; font: 13px -apple-system, system-ui, sans-serif; }
+    body { margin: 16px; width: 236px; }
+    h1 { font-size: 15px; margin: 0 0 12px; }
+    button { display: block; width: 100%; padding: 8px; margin: 5px 0; border-radius: 7px;
+             border: 1px solid #8885; background: #8881; color: inherit; text-align: left; cursor: pointer; }
+    button:hover { background: #8883; }
+    p { margin: 10px 0 0; line-height: 1.5; color: GrayText; }
+  </style>
+  <script src="quota.js" defer></script>
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <h1>AI Usage Bar</h1>
+  <button data-provider="gemini">Gemini</button>
+  <button data-provider="claude">Claude</button>
+  <button data-provider="codex">GPT / Codex</button>
+  <p id="status" role="status">Choose a service and keep its usage tab open. Chrome asks for site access the first time you select Claude or GPT.</p>
+</body>
+</html>

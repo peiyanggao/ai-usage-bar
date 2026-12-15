@@ -1,19 +1,28 @@
 importScripts("quota.js");
 
+// Retain the native host registered by AI Usage Bar 0.2.
 const host = "com.local.aiusagebar.gemini";
 
-chrome.action.onClicked.addListener(() => chrome.tabs.create({ url: geminiUsageURL }));
+function showStatus(tabId, text, title) {
+    chrome.action.setBadgeText({ tabId, text });
+    chrome.action.setBadgeBackgroundColor({ tabId, color: text === "OK" ? "#16764c" : "#9b3b17" });
+    chrome.action.setTitle({ tabId, title });
+}
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (sender.frameId !== 0 || !isGeminiUsagePage(sender.url) || !message?.quota) return;
+    const provider = usageProvider(sender.url);
+    if (!provider || !sender.tab || sender.frameId !== 0) return;
+    const tabId = sender.tab.id;
+    if (!message?.quota) {
+        showStatus(tabId, "?", "Check sign-in and the Usage page");
+        sendResponse({ synced: false });
+        return;
+    }
 
-    chrome.runtime.sendNativeMessage(host, message.quota, response => {
+    chrome.runtime.sendNativeMessage(host, { ...message.quota, provider }, response => {
         const synced = !chrome.runtime.lastError && response?.ok === true;
-        chrome.action.setBadgeText({ text: synced ? "OK" : "!" });
-        chrome.action.setBadgeBackgroundColor({ color: synced ? "#16764c" : "#9b3b17" });
-        chrome.action.setTitle({
-            title: synced ? "Gemini synced to AI Usage Bar" : "Gemini sync failed — reconnect Chrome in AI Usage Bar"
-        });
+        showStatus(tabId, synced ? "OK" : "!", synced
+            ? "Synced to AI Usage Bar" : "Sync failed — reconnect Chrome in AI Usage Bar");
         sendResponse({ synced });
     });
     return true;

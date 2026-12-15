@@ -1,25 +1,28 @@
-if (isGeminiUsagePage(location.href)) {
+(() => {
+    const sourceURL = location.href;
+    const provider = usageProvider(sourceURL);
+    if (!provider) return;
     const deadline = Date.now() + 15_000;
 
     async function syncUsage() {
-        if (!isGeminiUsagePage(location.href)) return;
-        const main = document.querySelector("main, [role=main]");
-        const quota = main && readGeminiQuota(main.innerText);
+        if (location.href !== sourceURL || !chrome.runtime?.id) return;
+        const main = document.querySelector("main, [role=main]") ?? document.body;
+        const quota = main && readQuota(main.innerText, provider);
         if ((!quota?.fiveHour || !quota?.weekly) && Date.now() < deadline) {
             setTimeout(syncUsage, 500);
             return;
         }
-        if (!quota) return;
 
         try {
             await chrome.runtime.sendMessage({ quota });
         } catch {
-            // Chrome can invalidate the content script when the extension is reloaded.
+            // An extension update can invalidate an already open tab.
         }
+        // Retry slow or temporarily unavailable usage pages too. Never reload a chat.
         setTimeout(() => {
-            if (isGeminiUsagePage(location.href)) location.reload();
+            if (location.href === sourceURL && chrome.runtime?.id) location.reload();
         }, 180_000);
     }
 
     syncUsage();
-}
+})();

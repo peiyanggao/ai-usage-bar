@@ -14,6 +14,7 @@ let package = Package(
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
-        )
+        ),
+        .testTarget(name: "AIUsageBarTests", dependencies: ["AIUsageBar"])
     ]
 )

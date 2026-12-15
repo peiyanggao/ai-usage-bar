@@ -1,8 +1,11 @@
 # AI Usage Bar
 
-A native Swift/AppKit **macOS menu-bar + Touch Bar** app that shows how much of your
-**Claude Code**, **Codex**, and **Gemini Apps** quota is left — 5-hour and weekly windows, as
-segmented "battery" bars with remaining percentage and reset time.
+A native Swift/AppKit menu bar and Touch Bar app for macOS. Track remaining
+**Claude**, **GPT / Codex**, and **Gemini Apps** allowances and their reset times.
+The dropdown adapts to the windows your account reports. The app and extension
+use English, including on Macs with a different system language.
+
+[Download v0.3.0 for Apple silicon](https://github.com/peiyanggao/ai-usage-bar/releases/download/v0.3.0/AI-Usage-Bar.zip) · [Chrome setup](#connect-gemini-in-chrome) · [中文设置步骤](#中文设置步骤)
 
 > **Unofficial.** This project is not affiliated with, endorsed by, or supported by
 > Anthropic, OpenAI, or Google. Provider names are trademarks of their respective owners.
@@ -16,84 +19,89 @@ segmented "battery" bars with remaining percentage and reset time.
     <td align="center"><sub><b>Dropdown</b></sub></td>
   </tr>
   <tr>
-    <td valign="top"><img src="docs/screenshots/menubar.png" alt="Menu bar with Claude, Codex, and Gemini percentages" width="340"></td>
-    <td valign="top"><img src="docs/screenshots/dropdown.png" alt="Dropdown with 5-hour and weekly limits for all three providers" width="540"></td>
+    <td valign="top"><img src="docs/screenshots/menubar.png" alt="Menu bar with Claude, GPT, and Gemini percentages" width="340"></td>
+    <td valign="top"><img src="docs/screenshots/dropdown.png" alt="Dropdown with a model limit for Claude and a weekly-only GPT allowance" width="540"></td>
   </tr>
 </table>
 
-<p align="center"><sub><b>Touch Bar — Claude Code | Codex | Gemini</b></sub></p>
+<p align="center"><sub><b>Touch Bar — Claude | GPT | Gemini</b></sub></p>
 <p align="center"><img src="docs/screenshots/touchbar.png" alt="Touch Bar showing Claude Code, Codex, and Gemini usage" width="660"></p>
 
-## Features
+## What the bar shows
 
-- The **menu bar** shows a battery icon and remaining percentage per provider. It uses the 5-hour window when available.
-- The **dropdown** shows segmented bars, remaining percentages, and reset times for both windows.
-- The **Touch Bar** shows compact 5-hour and weekly bars for all three providers.
-- Claude and Codex are polled every 3 minutes. Gemini syncs as its Chrome usage tab refreshes.
-- Color-coded: green ≥ 50 %, orange ≥ 20 %, red < 20 % remaining.
+- **Show Services** lets you choose which services appear. The app remembers your choices.
+- Each column shows the available windows, the source, and when it last updated.
+  A weekly-only plan gets one bar. Additional model limits appear on their own rows.
+  The dropdown lists up to five rows per service, with overflow under **More Limits**.
+- In the menu bar, `5h`, `1d`, `7d` and `1mo` mean five hours, daily, weekly and monthly.
+  The bar usually shows the shortest shared window. A depleted shared window
+  takes priority. The Touch Bar shows up to two rows per service.
+- The bar marks cached readings with `*` and hides stale percentages from the menu
+  bar. The dropdown labels the last reading **Cached** for up to 24 hours.
+  A `!` next to GPT indicates an account notice in the dropdown.
+- Native sources refresh independently every 3 minutes and after wake. The app
+  prefers a fresh native reading. If that fails, it can use the latest Chrome
+  reading for the same service. Sign into the intended account on each device.
 
 ## Connect Gemini in Chrome
 
-Use **AI Usage Bar.app 0.2.0 or later** and Google Chrome. The app registers the
-local connection. You load the bundled extension manually once per Chrome profile.
-The extension reads the 5-hour and weekly quotas from the signed-in Gemini Apps
-Usage limits page. [中文设置步骤](#中文设置步骤)
+Version **0.3.0** includes Chrome extension **1.1.0**. Gemini uses Chrome.
+Claude and GPT can also use Chrome when Claude Code or Codex is unavailable.
+If you already loaded the Gemini extension from the installed app, reload it in
+`chrome://extensions` after updating, then refresh your usage tabs.
 
-1. **Set up the app.** Install and open **AI Usage Bar.app**. In the macOS menu bar,
-   choose **连接 Gemini（Chrome）…** (Connect Gemini), then **显示扩展文件夹**
-   (Show Extension Folder). The app registers the local connection and reveals
-   `Gemini Chrome Extension` in Finder.
-2. **Load the extension in Chrome.** Type `chrome://extensions` into the address bar.
-   Turn on **Developer mode**, then select **Load unpacked**. In the folder picker,
-   press **⌘⇧G**, paste the path below, then select the folder. If you installed the
-   app somewhere else, use the folder revealed in step 1.
+1. **Set up the app.** Open **AI Usage Bar.app** from a permanent location. Choose
+   **Connect Chrome Extension…** → **Show Extension Folder** in the menu. This registers the local
+   receiver and reveals the bundled extension.
+2. **Load it once per Chrome profile.** Enter `chrome://extensions` in Chrome,
+   enable **Developer mode** and select **Load unpacked**. Press **⌘⇧G** in the
+   folder picker and paste the path below, or select the folder revealed in step 1.
 
    ```text
    /Applications/AI Usage Bar.app/Contents/Resources/Gemini Chrome Extension
    ```
 
-3. **Verify the first sync.** In the same Chrome profile, sign in to Gemini with
-   the Google account you want to track. Open or reload the Usage limits page.
-   In Chrome's extensions menu, pin **AI Usage Bar — Gemini** to see its **OK**
-   badge after a successful sync. Open the AI Usage Bar dropdown to see the 5-hour
-   and weekly quotas. [Gemini Usage limits](https://gemini.google.com/usage)
+3. **Pick a service.** Click **AI Usage Bar** in Chrome's extensions menu. Choose
+   Gemini, Claude, or GPT / Codex. Chrome asks for the corresponding site permission
+   the first time you enable Claude or GPT. The extension registers its script only
+   for that site's usage page. Sign in, then open or reload the usage page.
+4. **Check the badge on the usage tab.** Pin the extension to see **OK** on success.
+   **?** means the extension could not identify an allowance. Check your login
+   and the English or Chinese page labels. **!** means delivery failed. Repeat
+   step 1 and reload the usage page.
 
-Keep one signed-in Usage limits tab open for automatic updates, about every
-3 minutes. Reload the tab for an immediate update. After 8 minutes without a
-successful sync, the bar marks the saved reading with `*` and the dropdown
-shows **缓存** (cached).
-
-If the badge shows **!**, choose **连接 Gemini（Chrome）…** again, then reload the
-usage tab. If you moved the app, reload the extension from its new folder too.
-The extension supports English and Chinese usage pages. When Gemini shows multiple
-cards for the same window, the bar displays the lowest remaining percentage.
-Gemini CLI, Antigravity, and the Gemini API have separate quotas.
-[Gemini Apps limits](https://support.google.com/gemini/answer/16275805)
+Keep one signed-in usage tab open per web service. It reloads about every
+3 minutes. To force a web update, reload the tab. After 8 minutes without a
+successful sync the app marks the reading as cached. If multiple profiles send
+the same service, the latest web reading wins.
 
 ### 中文设置步骤
 
-请使用 **AI Usage Bar 0.2.0 或更新版本**。应用会注册本地连接，
-Chrome 扩展需要在你使用的浏览器个人资料里手动加载一次。
+**0.3.0 内含 1.1.0 版 Chrome 扩展。** 应用和扩展使用英文界面，支持识别中英文用量页。
+菜单栏的 `5h`、`1d`、`7d`、`1mo` 分别代表 5 小时、每日、每周和每月额度，百分比代表剩余额度。
+仅有周额度的账户只显示 `7d`。 从旧版升级时，如果之前已经从应用内加载了
+Gemini 扩展，在 `chrome://extensions` 找到它，点一次「重新加载」，再刷新用量页。
 
-1. **注册本地连接。** 打开 AI Usage Bar，从 macOS 菜单栏选择
-   **连接 Gemini（Chrome）… → 显示扩展文件夹**。
-2. **在 Chrome 加载扩展。** 在地址栏输入 `chrome://extensions`，开启
-   **开发者模式**，点击 **加载已解压的扩展程序**。在文件选择窗口按 **⌘⇧G**，
-   粘贴下面的路径并选择该文件夹。如果你把应用装在其他位置，请选第 1 步
-   在 Finder 中显示的 `Gemini Chrome Extension` 文件夹。
+1. **连接应用。** 打开 AI Usage Bar，选择 **Connect Chrome Extension… → Show Extension Folder**。
+2. **首次加载。** 在 Chrome 地址栏输入 `chrome://extensions`，开启 **开发者模式**，
+   点击 **加载已解压的扩展程序**。按 **⌘⇧G**，粘贴下面的路径，选择该文件夹。
+   如果应用装在其他位置，请选择第 1 步显示的文件夹。
 
    ```text
    /Applications/AI Usage Bar.app/Contents/Resources/Gemini Chrome Extension
    ```
 
-3. **确认同步。** 在同一个 Chrome 个人资料中，登录你要追踪的 Google 账号，
-   打开或刷新 Gemini 用量页。可以在 Chrome 的扩展程序菜单中固定
-   **AI Usage Bar — Gemini**，看到 **OK** 后，再打开 AI Usage Bar 的下拉面板
-   查看 **5 小时**和**每周**剩余额度。 [Gemini 用量页](https://gemini.google.com/usage)
+3. **选择服务。** 点击 Chrome 扩展菜单里的 **AI Usage Bar**，选择需要同步的服务。
+   Gemini 通过网页读取。Claude Code 和 Codex 可从本机读取，网页同步为可选项。
+   首次开启 Claude 或 GPT 网页同步时，Chrome 会单独请求相应网站的权限。
+4. **核对数值。** 登录目标账户，保持对应的用量页打开。每项服务只保留一个账户的用量页，
+   多个账户同时同步时以最近一次网页读数为准。菜单栏显示剩余百分比，
+   下拉面板会注明数据来源。**Show Services** 可以隐藏暂时不用的服务。
 
-保留一个已登录的用量标签页，约每 3 分钟自动同步一次；手动刷新该页可立即同步。
-超过 8 分钟没有同步时，菜单栏会用 `*` 标记上次读取的额度，下拉面板会显示 **缓存**。
-如果扩展图标显示 **!**，重新点击 **连接 Gemini（Chrome）…**，然后刷新用量页。
+在用量页固定扩展图标后，**OK** 表示同步成功，**?** 提示检查登录状态和用量页，
+**!** 提示重新连接 Chrome 扩展。网页约每 3 分钟自动刷新一次，刷新标签页可立即同步。
+超过 8 分钟没有同步时，菜单栏会显示 `*`，下拉面板会标明 **Cached**。
+缓存超过 24 小时后，界面会提示重新打开用量页。
 
 ## How it works
 
@@ -109,63 +117,52 @@ Chrome 扩展需要在你使用的浏览器个人资料里手动加载一次。
 
 **Codex** exposes a local app-server, so usage comes from there (no network of our own):
 
-- Spawns `/Applications/Codex.app/Contents/Resources/codex app-server --listen stdio://`.
+- Locates the CLI in ChatGPT.app, Codex.app, or a standalone installation.
+  Set `CODEX_PATH` to override discovery.
 - Performs JSON-RPC `initialize` → `initialized` → `account/rateLimits/read`.
 
 Remaining quota is computed as `100 - usedPercent`.
 
-**Gemini Apps** reports used percentages on its Usage limits page. The Chrome
-extension reads the two displayed quota windows and sends the percentages and
-reset labels to the app using Chrome Native Messaging. The app converts them to
-remaining percentages and saves the latest reading for the next launch.
+The **GPT / Codex** column reflects what the selected Codex account exposes.
+Some plans share an allowance with ChatGPT. Individual feature limits only
+appear when the source supplies them. [OpenAI usage limits](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)
+
+**Chrome** reads the displayed usage percentages and reset labels. The supported
+pages are [Gemini Apps](https://gemini.google.com/usage),
+[Claude](https://claude.ai/settings/usage), and [GPT / Codex](https://chatgpt.com/codex/settings/usage).
+Gemini CLI, Antigravity, and API billing have separate quotas.
 
 ## Privacy & security
 
 - Claude uses Anthropic's usage and token endpoints. Codex uses the local app-server.
 - The app reads and refreshes the `Claude Code-credentials` Keychain item.
-- Gemini sign-in stays in Chrome. The extension sends only quota percentages and
-  reset labels to the local app, which stores them with the sync timestamp in
-  `~/Library/Application Support/AI Usage Bar/gemini-usage.json`.
-- On first launch macOS will ask to allow Keychain access; click **Always Allow**.
-- For troubleshooting it caches the latest usage *response* to
-  `~/.claude-usage-debug.json` (usage numbers only — **no tokens**). Delete it any time.
+- The extension keeps sign-in in Chrome. It sends the service identifier, usage
+  percentages and reset labels through Chrome Native Messaging. The app saves one
+  reading per service with its timestamp under `~/Library/Application Support/AI Usage Bar/`.
+- macOS may ask for Keychain access on first launch.
 
 ## Requirements
 
 - macOS 13+
-- Swift 6 toolchain (Xcode or Command Line Tools)
+- Swift 6 toolchain for building from source
 - Sign in to each provider you want to track. Gemini requires Google Chrome and the
-  bundled extension. Codex uses the Codex app or CLI.
-- A physical Touch Bar is only present on 2016–2019 Intel MacBook Pros; on other Macs the
-  menu-bar UI is the usable surface (the Touch Bar code is included for parity)
+  bundled extension. Claude and GPT also support optional web sync through Chrome.
+- The menu bar works on Macs with or without Touch Bar hardware.
 
 ## Download & install
 
-For Gemini support, use version **0.2.0** or the source build below.
+Download [AI-Usage-Bar.zip](https://github.com/peiyanggao/ai-usage-bar/releases/latest/download/AI-Usage-Bar.zip)
+for **Apple silicon**. Unzip it, quit any running copy of AI Usage Bar and move
+**AI Usage Bar.app** to Applications. Open the app. The icon appears in the
+menu bar. For Intel Macs, [build from source](#build--run).
 
-Grab the prebuilt app from the [**latest release**](https://github.com/peiyanggao/ai-usage-bar/releases/latest),
-or install it straight from the command line:
+The prebuilt app is ad-hoc signed and has not been notarized by Apple.
+Only open a build you trust. If macOS blocks it, review the app under
+**System Settings → Privacy & Security**.
 
-```bash
-# Download the latest release, unquarantine, and install into /Applications
-curl -L -o AI-Usage-Bar.zip \
-  https://github.com/peiyanggao/ai-usage-bar/releases/latest/download/AI-Usage-Bar.zip
-unzip -o AI-Usage-Bar.zip
-xattr -dr com.apple.quarantine "AI Usage Bar.app"   # skip the Gatekeeper prompt for this local build
-mv -f "AI Usage Bar.app" /Applications/
-open "/Applications/AI Usage Bar.app"
-```
-
-Or with the [GitHub CLI](https://cli.github.com):
-
-```bash
-gh release download --repo peiyanggao/ai-usage-bar --pattern 'AI-Usage-Bar.zip'
-unzip -o AI-Usage-Bar.zip && mv -f "AI Usage Bar.app" /Applications/
-```
-
-The app is **locally self-signed** (not notarized by Apple). The `xattr` line above clears
-the quarantine flag so it launches directly; if you skip it, open the app the first time via
-**right-click → Open** (or **System Settings → Privacy & Security → Open Anyway**).
+If you upgraded from an earlier build, reload the existing extension in
+`chrome://extensions`. Choose **Connect Chrome Extension…** again if the app
+moved to a different folder. See [Chrome setup](#connect-gemini-in-chrome).
 
 ## Build & run
 
@@ -183,19 +180,19 @@ chmod +x scripts/build-app.sh
 open "build/AI Usage Bar.app"
 ```
 
-The app is ad-hoc signed, so the first time you may need to right-click → **Open** to get
-past Gatekeeper, and **Always Allow** the Keychain prompt.
+The script uses a local signing identity when available and falls back to an
+ad-hoc signature. macOS may request Keychain access for Claude Code.
 
-Use the bundled `.app` for Gemini setup. It includes the Chrome extension and
+Use the bundled `.app` for Chrome setup. It includes the Chrome extension and
 registers the native messaging host from its menu.
 
 ## Limitations
 
 - Uses undocumented endpoints; field names/shapes may change. The Claude parser is
   intentionally tolerant and falls back gracefully.
-- The Gemini extension depends on the labels displayed by the Usage limits page.
+- The extension depends on usage page labels and supports English and Chinese. Browser updates may change them.
 - The token refresh endpoint is aggressively rate-limited per account — the app backs off
-  on HTTP 429 and reuses the cached token until it expires.
+  on HTTP 429 and retries after the cooldown.
 
 ## Acknowledgements
 

@@ -62,9 +62,9 @@ final class TokenManager {
         case noCredentials, refreshFailed(String), rateLimited
         var errorDescription: String? {
             switch self {
-            case .noCredentials: return "未登录 Claude Code"
-            case .refreshFailed(let m): return "刷新令牌失败：\(m)"
-            case .rateLimited: return "刷新被限流，稍后重试"
+            case .noCredentials: return "Sign in to Claude Code or select Claude in the Chrome extension."
+            case .refreshFailed(let m): return "Token refresh failed · \(m)"
+            case .rateLimited: return "Refresh rate limited. Try again later."
             }
         }
     }
@@ -74,6 +74,8 @@ final class TokenManager {
     }
 
     func loadFromKeychain() {
+        accessToken = nil
+        expiresAt = .distantPast
         guard let oauth = Keychain.read() else { return }
         if let tok = oauth["accessToken"] as? String { accessToken = tok }
         if let exp = oauth["expiresAt"] as? Double {
@@ -115,8 +117,7 @@ final class TokenManager {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let newAccess = json["access_token"] as? String
         else {
-            let msg = String(data: data, encoding: .utf8) ?? "unknown"
-            throw TokenError.refreshFailed("HTTP \(code): \(msg.prefix(120))")
+            throw TokenError.refreshFailed("HTTP \(code)")
         }
 
         var updated = oauth
@@ -133,36 +134,6 @@ final class TokenManager {
     }
 }
 
-// MARK: - Usage model
-
-struct UsageWindow {
-    var title: String
-    var usedPercent: Double
-    var resetsAt: Date?
-    var resetLabel: String? = nil
-    var remainingPercent: Int { max(0, min(100, Int((100 - usedPercent).rounded()))) }
-}
-
-struct UsageSnapshot {
-    var fiveHour: UsageWindow?
-    var weekly: UsageWindow?
-    var weeklyOpus: UsageWindow?
-    var fetchedAt = Date()
-}
-
-struct ProviderUsage {
-    let label: String
-    let snapshot: UsageSnapshot?
-    var status = "正在读取额度…"
-    var stale = false
-
-    var headline: (remaining: Int, tag: String)? {
-        if let window = snapshot?.fiveHour { return (window.remainingPercent, "5h") }
-        if let window = snapshot?.weekly { return (window.remainingPercent, "周") }
-        return nil
-    }
-}
-
 // MARK: - Usage client
 
 final class UsageClient {
@@ -173,11 +144,12 @@ final class UsageClient {
     private var cooldownUntil = Date.distantPast
 
     enum FetchError: LocalizedError {
-        case http(Int, String), rateLimited
+        case http(Int), rateLimited
         var errorDescription: String? {
             switch self {
-            case .http(let c, _): return "请求失败（HTTP \(c)）"
-            case .rateLimited: return "用量接口限流，稍后自动重试"
+            case .http(401), .http(403): return "Sign in to Claude Code again or connect Chrome."
+            case .http(let c): return "Request failed (HTTP \(c))"
+            case .rateLimited: return "Rate limited. Retrying automatically."
             }
         }
     }
@@ -197,8 +169,8 @@ final class UsageClient {
             let fresh = try tokens.refresh()
             data = try get(token: fresh)
         }
-        guard let payload = data else { throw FetchError.http(401, "unauthorized") }
-        return Self.parse(payload)
+        guard let payload = data else { throw FetchError.http(401) }
+        return try QuotaParser.claude(payload)
     }
 
     private func get(token: String) throws -> Data? {
@@ -215,91 +187,11 @@ final class UsageClient {
             throw FetchError.rateLimited
         }
         guard code == 200 else {
-            throw FetchError.http(code, String(data: data, encoding: .utf8) ?? "")
+            throw FetchError.http(code)
         }
         return data
     }
 
-    static func parse(_ data: Data) -> UsageSnapshot {
-        let dbg = (NSHomeDirectory() as NSString).appendingPathComponent(".claude-usage-debug.json")
-        try? data.write(to: URL(fileURLWithPath: dbg))
-
-        var snap = UsageSnapshot()
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return snap }
-
-        var candidates: [(key: String, obj: [String: Any])] = []
-        func collect(_ dict: [String: Any], depth: Int) {
-            for (k, v) in dict {
-                guard let obj = v as? [String: Any] else { continue }
-                if hasUsage(obj) { candidates.append((k, obj)) }
-                else if depth < 2 { collect(obj, depth: depth + 1) }
-            }
-        }
-        collect(root, depth: 0)
-
-        for (key, obj) in candidates {
-            let used = usedValue(obj)
-            let reset = resetValue(obj)
-            let k = key.lowercased()
-            if k.contains("opus") {
-                snap.weeklyOpus = UsageWindow(title: "周 · Opus", usedPercent: used, resetsAt: reset)
-            } else if k.contains("five") || k.contains("5") || k.contains("hour") || k.contains("session") {
-                snap.fiveHour = UsageWindow(title: "5 小时", usedPercent: used, resetsAt: reset)
-            } else if k.contains("seven") || k.contains("week") || k.contains("7") || k.contains("day") {
-                if snap.weekly == nil {
-                    snap.weekly = UsageWindow(title: "周限额", usedPercent: used, resetsAt: reset)
-                } else {
-                    snap.weeklyOpus = UsageWindow(title: "周 · Opus", usedPercent: used, resetsAt: reset)
-                }
-            }
-        }
-        return snap
-    }
-
-    private static func hasUsage(_ obj: [String: Any]) -> Bool {
-        for key in ["utilization", "used_percent", "usedPercent", "percent_used", "percent", "used"] {
-            if numeric(obj[key]) != nil { return true }
-        }
-        return false
-    }
-
-    private static func usedValue(_ obj: [String: Any]) -> Double {
-        var used = 0.0
-        for key in ["utilization", "used_percent", "usedPercent", "percent_used", "percent", "used"] {
-            if let v = numeric(obj[key]) { used = v; break }
-        }
-        if used > 0, used <= 1.0 { used *= 100 }
-        return used
-    }
-
-    private static func resetValue(_ obj: [String: Any]) -> Date? {
-        for key in ["resets_at", "resetsAt", "reset_at", "reset", "resets"] {
-            if let r = date(obj[key]) { return r }
-        }
-        return nil
-    }
-
-    private static func numeric(_ any: Any?) -> Double? {
-        if let d = any as? Double { return d }
-        if let i = any as? Int { return Double(i) }
-        if let n = any as? NSNumber { return n.doubleValue }
-        if let s = any as? String { return Double(s) }
-        return nil
-    }
-
-    private static func date(_ any: Any?) -> Date? {
-        if let n = numeric(any) {
-            return Date(timeIntervalSince1970: n > 1_000_000_000_000 ? n / 1000 : n)
-        }
-        if let s = any as? String {
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = iso.date(from: s) { return d }
-            iso.formatOptions = [.withInternetDateTime]
-            return iso.date(from: s)
-        }
-        return nil
-    }
 }
 
 // MARK: - Synchronous HTTP helper (background thread only)
@@ -308,118 +200,15 @@ func syncRequest(_ req: URLRequest) throws -> (Data, URLResponse) {
     let sem = DispatchSemaphore(value: 0)
     var out: (Data, URLResponse)?
     var err: Error?
-    URLSession.shared.dataTask(with: req) { d, r, e in
+    var request = req
+    request.timeoutInterval = 20
+    URLSession.shared.dataTask(with: request) { d, r, e in
         if let d = d, let r = r { out = (d, r) } else { err = e }
         sem.signal()
     }.resume()
     sem.wait()
     if let out = out { return out }
     throw err ?? URLError(.badServerResponse)
-}
-
-// MARK: - Usage view (Codex-style two-row segmented bars)
-
-final class UsageView: NSView {
-    var snapshot: UsageSnapshot? { didSet { needsDisplay = true } }
-    var statusText = "正在读取额度…" { didSet { needsDisplay = true } }
-
-    private let compact: Bool
-    private let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M/d HH:mm"
-        return f
-    }()
-
-    init(frame: NSRect, compact: Bool = false) {
-        self.compact = compact
-        super.init(frame: frame)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isFlipped: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-
-        guard let snapshot else {
-            drawText(statusText, rect: bounds.insetBy(dx: 12, dy: 8),
-                     font: .systemFont(ofSize: compact ? 11 : 12),
-                     color: .secondaryLabelColor, alignment: .center)
-            return
-        }
-
-        let inset: CGFloat = compact ? 6 : 12
-        let gap: CGFloat = compact ? 3 : 7
-        let rows: [(String, UsageWindow?)] = [("5 小时", snapshot.fiveHour), ("周限额", snapshot.weekly)]
-        let availableHeight = bounds.height - inset * 2 - gap * CGFloat(rows.count - 1)
-        let rowHeight = availableHeight / CGFloat(rows.count)
-        for (i, row) in rows.enumerated() {
-            let y = inset + (rowHeight + gap) * CGFloat(i)
-            drawRow(title: row.0, usage: row.1,
-                    rect: NSRect(x: inset, y: y, width: bounds.width - inset * 2, height: rowHeight))
-        }
-    }
-
-    private func drawRow(title: String, usage: UsageWindow?, rect: NSRect) {
-        let titleWidth: CGFloat = compact ? 42 : 54
-        let detailWidth: CGFloat = compact ? 128 : 176
-        let spacing: CGFloat = compact ? 5 : 8
-        let barRect = NSRect(
-            x: rect.minX + titleWidth + spacing,
-            y: rect.minY + (compact ? 5 : 8),
-            width: rect.width - titleWidth - detailWidth - spacing * 2,
-            height: compact ? 9 : 12
-        )
-
-        drawText(title,
-                 rect: NSRect(x: rect.minX, y: rect.minY + (compact ? 1 : 4), width: titleWidth, height: 18),
-                 font: .systemFont(ofSize: compact ? 10 : 12, weight: .semibold),
-                 color: .labelColor, alignment: .left)
-
-        let remaining = usage?.remainingPercent ?? 0
-        drawSegments(in: barRect, remainingPercent: remaining, hasData: usage != nil)
-
-        let detail: String
-        if let usage {
-            let reset = usage.resetsAt.map { "重置 \(dateFormatter.string(from: $0))" } ?? "重置时间未知"
-            detail = "\(usage.remainingPercent)% 剩余  ·  \(reset)"
-        } else {
-            detail = "无数据"
-        }
-        drawText(detail,
-                 rect: NSRect(x: barRect.maxX + spacing, y: rect.minY + (compact ? 1 : 4), width: detailWidth, height: 18),
-                 font: .monospacedDigitSystemFont(ofSize: compact ? 9 : 11, weight: .regular),
-                 color: .secondaryLabelColor, alignment: .right)
-    }
-
-    private func drawSegments(in rect: NSRect, remainingPercent: Int, hasData: Bool) {
-        let segmentCount = compact ? 10 : 20
-        let segmentGap: CGFloat = compact ? 2 : 2.5
-        let segmentWidth = (rect.width - CGFloat(segmentCount - 1) * segmentGap) / CGFloat(segmentCount)
-        let activeCount = hasData ? Int(ceil(Double(remainingPercent) / 100 * Double(segmentCount))) : 0
-        let activeColor: NSColor
-        switch remainingPercent {
-        case 0..<20: activeColor = .systemRed
-        case 20..<50: activeColor = .systemOrange
-        default: activeColor = .systemGreen
-        }
-        for index in 0..<segmentCount {
-            let segment = NSRect(
-                x: rect.minX + CGFloat(index) * (segmentWidth + segmentGap),
-                y: rect.minY, width: segmentWidth, height: rect.height)
-            let path = NSBezierPath(roundedRect: segment, xRadius: 2, yRadius: 2)
-            (index < activeCount ? activeColor : NSColor.quaternaryLabelColor).setFill()
-            path.fill()
-        }
-    }
-
-    private func drawText(_ text: String, rect: NSRect, font: NSFont, color: NSColor, alignment: NSTextAlignment) {
-        let style = NSMutableParagraphStyle()
-        style.alignment = alignment
-        style.lineBreakMode = .byTruncatingTail
-        text.draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
-    }
 }
 
 // MARK: - Codex app-server client (JSON-RPC over stdio)
@@ -434,8 +223,17 @@ final class CodexClient {
         if let env = ProcessInfo.processInfo.environment["CODEX_PATH"], !env.isEmpty {
             candidates.append(env)
         }
-        candidates.append("/Applications/Codex.app/Contents/Resources/codex")
-        candidates.append("/Applications/ChatGPT.app/Contents/Resources/codex")
+        for name in ["ChatGPT", "Codex"] {
+            for directory in ["/Applications", NSHomeDirectory() + "/Applications"] {
+                let resources = "\(directory)/\(name).app/Contents/Resources"
+                candidates.append(contentsOf: [
+                    resources + "/codex-cli/bin/codex",
+                    resources + "/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                    resources + "/codex"
+                ])
+            }
+        }
+        candidates.append(NSHomeDirectory() + "/.local/bin/codex")
         candidates.append((NSHomeDirectory() as NSString).appendingPathComponent(".npm-global/bin/codex"))
         if let path = ProcessInfo.processInfo.environment["PATH"] {
             for dir in path.split(separator: ":") {
@@ -455,15 +253,15 @@ final class CodexClient {
     private var pending: [Int: (Result<Any, Error>) -> Void] = [:]
 
     enum CodexError: LocalizedError {
-        case notInstalled, stopped, exited(Int32), invalid, rpc(String), parse
+        case notInstalled, stopped, exited(Int32), invalid, rpc(String), timeout
         var errorDescription: String? {
             switch self {
-            case .notInstalled: return "未找到 codex（Codex.app / ChatGPT.app / CLI）"
-            case .stopped: return "Codex app-server 未运行"
-            case .exited(let s): return "Codex app-server 退出（\(s)）"
-            case .invalid: return "Codex 返回无效响应"
+            case .notInstalled: return "Install ChatGPT or Codex, or select GPT in the Chrome extension."
+            case .stopped: return "Codex server is offline"
+            case .exited(let s): return "Codex server exited (\(s))"
+            case .invalid: return "Invalid response from Codex"
             case .rpc(let m): return m
-            case .parse: return "Codex 额度解析失败"
+            case .timeout: return "Codex connection timed out"
             }
         }
     }
@@ -476,7 +274,7 @@ final class CodexClient {
                     switch result {
                     case .success:
                         self.sendRequest(method: "account/rateLimits/read", params: NSNull()) { resp in
-                            completion(resp.flatMap { value in Result { try Self.parse(value) } })
+                            completion(resp.flatMap { value in Result { try QuotaParser.codex(value) } })
                         }
                     case .failure(let e): completion(.failure(e))
                     }
@@ -487,10 +285,17 @@ final class CodexClient {
 
     func stop() {
         queue.sync {
-            process?.terminationHandler = nil
-            process?.terminate()
-            process = nil; stdin = nil; initialized = false
+            reset(with: CodexError.stopped)
         }
+    }
+
+    private func reset(with error: Error) {
+        process?.terminationHandler = nil
+        if process?.isRunning == true { process?.terminate() }
+        process = nil
+        stdin = nil
+        initialized = false
+        failPending(with: error)
     }
 
     private func startIfNeeded() throws {
@@ -500,20 +305,30 @@ final class CodexClient {
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         process.executableURL = URL(fileURLWithPath: exe)
         process.arguments = ["app-server", "--listen", "stdio://"]
+        var environment = ProcessInfo.processInfo.environment
+        // Finder launches with a short PATH. npm's codex launcher also needs node.
+        let paths = [environment["PATH"] ?? "/usr/bin:/bin", URL(fileURLWithPath: exe).deletingLastPathComponent().path,
+                     "/usr/local/bin", "/opt/homebrew/bin", NSHomeDirectory() + "/.local/bin"]
+        environment["PATH"] = paths.joined(separator: ":")
+        process.environment = environment
         process.standardInput = inPipe
         process.standardOutput = outPipe
         process.standardError = errPipe
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
-            let d = h.availableData
-            guard !d.isEmpty else { return }
-            self?.queue.async { self?.consume(d) }
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self, weak process] h in
+            let data = h.availableData
+            guard !data.isEmpty else { h.readabilityHandler = nil; return }
+            self?.queue.async { [weak self, weak process] in
+                guard let self, let process, self.process === process else { return }
+                self.consume(data)
+            }
         }
-        errPipe.fileHandleForReading.readabilityHandler = { h in _ = h.availableData }
+        errPipe.fileHandleForReading.readabilityHandler = { h in
+            if h.availableData.isEmpty { h.readabilityHandler = nil }
+        }
         process.terminationHandler = { [weak self] p in
-            self?.queue.async {
-                guard self?.process === p else { return }
-                self?.process = nil; self?.stdin = nil; self?.initialized = false
-                self?.failPending(with: CodexError.exited(p.terminationStatus))
+            self?.queue.async { [weak self] in
+                guard let self, self.process === p else { return }
+                self.reset(with: CodexError.exited(p.terminationStatus))
             }
         }
         try process.run()
@@ -526,7 +341,7 @@ final class CodexClient {
     private func initializeIfNeeded(_ completion: @escaping (Result<Void, Error>) -> Void) {
         if initialized { completion(.success(())); return }
         let params: [String: Any] = [
-            "clientInfo": ["name": "ai-usage-bar", "title": "AI Usage Bar", "version": "0.1.0"],
+            "clientInfo": ["name": "ai-usage-bar", "title": "AI Usage Bar", "version": "0.3.0"],
             "capabilities": [:],
         ]
         sendRequest(method: "initialize", params: params) { result in
@@ -542,8 +357,12 @@ final class CodexClient {
     private func sendRequest(method: String, params: Any, completion: @escaping (Result<Any, Error>) -> Void) {
         let id = nextID; nextID += 1
         pending[id] = completion
+        queue.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.pending[id] != nil else { return }
+            self.reset(with: CodexError.timeout)
+        }
         do { try send(["id": id, "method": method, "params": params]) }
-        catch { pending.removeValue(forKey: id); completion(.failure(error)) }
+        catch { reset(with: error) }
     }
 
     private func send(_ object: [String: Any]) throws {
@@ -568,7 +387,9 @@ final class CodexClient {
               let id = (msg["id"] as? NSNumber)?.intValue,
               let cb = pending.removeValue(forKey: id) else { return }
         if let err = msg["error"] as? [String: Any] {
-            cb(.failure(CodexError.rpc(err["message"] as? String ?? "未知 JSON-RPC 错误")))
+            let message = (err["message"] as? String ?? "").lowercased()
+            let needsLogin = ["login", "log in", "auth", "401", "api key"].contains { message.contains($0) }
+            cb(.failure(CodexError.rpc(needsLogin ? "Sign in to Codex with ChatGPT." : "Could not load Codex usage")))
         } else if let result = msg["result"] {
             cb(.success(result))
         } else {
@@ -581,53 +402,6 @@ final class CodexClient {
         cbs.forEach { $0(.failure(error)) }
     }
 
-    private static func parse(_ result: Any) throws -> UsageSnapshot {
-        guard let root = result as? [String: Any] else { throw CodexError.parse }
-        let limits: [String: Any]?
-        if let buckets = root["rateLimitsByLimitId"] as? [String: Any],
-           let codex = buckets["codex"] as? [String: Any] { limits = codex }
-        else { limits = root["rateLimits"] as? [String: Any] }
-        guard let limits else { throw CodexError.parse }
-
-        struct W { let used: Int; let reset: Date?; let dur: Int? }
-        let windows = ["primary", "secondary"].compactMap { key -> W? in
-            guard let v = limits[key] as? [String: Any], let used = int(v["usedPercent"]) else { return nil }
-            return W(used: used,
-                     reset: int(v["resetsAt"]).map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                     dur: int(v["windowDurationMins"]))
-        }
-        // Codex may return only one window now (e.g. weekly-only with secondary=null),
-        // so accept 1+. Classify each by its window duration: <= 6h is the 5-hour
-        // window, anything longer is the weekly limit.
-        guard !windows.isEmpty else { throw CodexError.parse }
-
-        var snap = UsageSnapshot()
-        for w in windows {
-            guard let d = w.dur else { continue }
-            if d <= 360 {
-                snap.fiveHour = UsageWindow(title: "5 小时", usedPercent: Double(w.used), resetsAt: w.reset)
-            } else {
-                snap.weekly = UsageWindow(title: "周限额", usedPercent: Double(w.used), resetsAt: w.reset)
-            }
-        }
-        // Fallback when durations are missing: shortest -> 5h, next -> weekly.
-        if snap.fiveHour == nil, snap.weekly == nil {
-            let sorted = windows.sorted { ($0.dur ?? .max) < ($1.dur ?? .max) }
-            if let first = sorted.first {
-                snap.fiveHour = UsageWindow(title: "5 小时", usedPercent: Double(first.used), resetsAt: first.reset)
-            }
-            if sorted.count > 1 {
-                snap.weekly = UsageWindow(title: "周限额", usedPercent: Double(sorted[1].used), resetsAt: sorted[1].reset)
-            }
-        }
-        return snap
-    }
-
-    private static func int(_ v: Any?) -> Int? {
-        if let i = v as? Int { return i }
-        if let n = v as? NSNumber { return n.intValue }
-        return nil
-    }
 }
 
 // MARK: - Segment drawing helper (shared)
@@ -640,10 +414,10 @@ enum Seg {
         default:      return .systemGreen
         }
     }
-    static func draw(in rect: NSRect, remaining: Int, count: Int, gap: CGFloat, hasData: Bool) {
+    static func draw(in rect: NSRect, remaining: Int, count: Int, gap: CGFloat, hasData: Bool, stale: Bool = false) {
         let w = (rect.width - CGFloat(count - 1) * gap) / CGFloat(count)
         let active = hasData ? Int(ceil(Double(remaining) / 100 * Double(count))) : 0
-        let col = color(remaining: remaining)
+        let col = stale ? NSColor.tertiaryLabelColor : color(remaining: remaining)
         for i in 0..<count {
             let seg = NSRect(x: rect.minX + CGFloat(i) * (w + gap), y: rect.minY, width: w, height: rect.height)
             let p = NSBezierPath(roundedRect: seg, xRadius: 2, yRadius: 2)
@@ -682,31 +456,32 @@ final class ProviderTouchBarView: NSView {
     }
 
     private func drawSide(_ provider: ProviderUsage, rect: NSRect) {
-        let headerW: CGFloat = 72
-        let title = provider.label + (provider.stale ? "*" : "")
+        let headerW: CGFloat = 50
+        let title = provider.provider.shortLabel
         drawText(title, in: NSRect(x: rect.minX, y: rect.midY - 8, width: headerW, height: 16),
                  font: .systemFont(ofSize: 11, weight: .bold), color: .labelColor, alignment: .left)
 
         let bodyX = rect.minX + headerW + 6
         let bodyW = rect.maxX - bodyX
         guard let snap = provider.snapshot, provider.headline != nil else {
-            drawText(provider.status, in: NSRect(x: bodyX, y: rect.midY - 8, width: bodyW, height: 16),
+            let status = provider.stale ? "Waiting for an update" : provider.snapshot?.notice ?? provider.status
+            drawText(status, in: NSRect(x: bodyX, y: rect.midY - 8, width: bodyW, height: 16),
                      font: .systemFont(ofSize: 10), color: .secondaryLabelColor, alignment: .left)
             return
         }
-        let rows: [(String, UsageWindow?)] = [("5h", snap.fiveHour), ("周", snap.weekly)]
+        let rows = snap.windows.prefix(2)
         let rowH: CGFloat = 11
         let gap: CGFloat = 4
-        let totalH = rowH * 2 + gap
+        let totalH = CGFloat(rows.count) * (rowH + gap) - gap
         let topY = rect.midY - totalH / 2
         for (i, row) in rows.enumerated() {
-            drawMiniRow(tag: row.0, usage: row.1,
+            drawMiniRow(tag: row.scope ?? row.tag, usage: row,
                         rect: NSRect(x: bodyX, y: topY + CGFloat(i) * (rowH + gap), width: bodyW, height: rowH))
         }
     }
 
     private func drawMiniRow(tag: String, usage: UsageWindow?, rect: NSRect) {
-        let tagW: CGFloat = 20
+        let tagW: CGFloat = 34
         let pctW: CGFloat = 30
         let spacing: CGFloat = 5
         drawText(tag, in: NSRect(x: rect.minX, y: rect.minY - 1, width: tagW, height: rect.height + 2),
@@ -716,7 +491,7 @@ final class ProviderTouchBarView: NSView {
         if barRect.width > 16 {
             Seg.draw(in: barRect, remaining: usage?.remainingPercent ?? 0, count: 8, gap: 2, hasData: usage != nil)
         }
-        let pct = usage.map { "\($0.remainingPercent)%" } ?? "--"
+        let pct = usage?.remainingText ?? "--"
         drawText(pct, in: NSRect(x: rect.maxX - pctW, y: rect.minY - 1, width: pctW, height: rect.height + 2),
                  font: .monospacedDigitSystemFont(ofSize: 9, weight: .regular), color: .secondaryLabelColor, alignment: .right)
     }
@@ -727,12 +502,7 @@ final class ProviderTouchBarView: NSView {
 final class ProviderUsageView: NSView {
     var providers: [ProviderUsage] = [] { didSet { needsDisplay = true } }
 
-    private let df: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M/d HH:mm"
-        return f
-    }()
+    private let df = UsageText.timestamp
 
     override var isFlipped: Bool { true }
 
@@ -750,83 +520,93 @@ final class ProviderUsageView: NSView {
         }
     }
 
-    private func drawColumn(_ provider: ProviderUsage, rect: NSRect) {
-        let inset: CGFloat = 16
-        let x = rect.minX + inset
-        let w = rect.width - inset * 2
-        drawText(provider.label, in: NSRect(x: x, y: 12, width: w, height: 18),
-                 font: .systemFont(ofSize: 12, weight: .bold), color: .labelColor, alignment: .left)
-        if provider.stale, let snapshot = provider.snapshot {
-            drawText("缓存 · \(df.string(from: snapshot.fetchedAt))",
-                     in: NSRect(x: x, y: 13, width: w, height: 16),
-                     font: .systemFont(ofSize: 10), color: .secondaryLabelColor, alignment: .right)
-        }
+    static let maxRows = 5
 
-        guard let snap = provider.snapshot, provider.headline != nil else {
-            drawText(provider.status, in: NSRect(x: x, y: rect.midY - 8, width: w, height: 16),
-                     font: .systemFont(ofSize: 11), color: .secondaryLabelColor, alignment: .left)
+    func update(_ values: [ProviderUsage]) {
+        let longest = values.map { $0.snapshot?.windows.count ?? 0 }.max() ?? 0
+        let rows = min(Self.maxRows, max(1, longest))
+        let size = NSSize(width: CGFloat(values.count) * 236, height: 58 + CGFloat(rows) * 48)
+        if size != frame.size { setFrameSize(size) }
+        providers = values
+    }
+
+    private func drawColumn(_ provider: ProviderUsage, rect: NSRect) {
+        let x = rect.minX + 15
+        let width = rect.width - 30
+        let snapshot = provider.snapshot
+        drawText(provider.provider.label, in: NSRect(x: x, y: 10, width: width, height: 18),
+                 font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor, alignment: .left)
+        if let snapshot {
+            let source = provider.stale ? "Cached" : snapshot.source
+            drawText(source, in: NSRect(x: x, y: 12, width: width, height: 16),
+                     font: .systemFont(ofSize: 10, weight: .medium),
+                     color: provider.stale ? .systemOrange : .secondaryLabelColor, alignment: .right)
+        }
+        guard let snapshot, !snapshot.windows.isEmpty else {
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byWordWrapping
+            let message = snapshot?.notice ?? provider.status
+            message.draw(in: NSRect(x: x, y: 38, width: width, height: rect.height - 42),
+                         withAttributes: [.font: NSFont.systemFont(ofSize: 12),
+                                          .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style])
             return
         }
-        let rows: [(String, UsageWindow?)] = [("5 小时", snap.fiveHour), ("周限额", snap.weekly)]
-        let rowH: CGFloat = 45
-        let top: CGFloat = 37
-        for (i, r) in rows.enumerated() {
-            drawRow(tag: r.0, usage: r.1, rect: NSRect(x: x, y: top + CGFloat(i) * rowH, width: w, height: rowH))
+        let count = snapshot.windows.count
+        var subtitle = "Updated " + df.string(from: snapshot.fetchedAt)
+        if provider.stale {
+            subtitle = "Last synced " + df.string(from: snapshot.fetchedAt)
+        } else if let notice = snapshot.notice {
+            subtitle = notice
+        } else if count > Self.maxRows {
+            subtitle = "\(count) limits · See More Limits"
+        }
+        drawText(subtitle, in: NSRect(x: x, y: 29, width: width, height: 16),
+                 font: .systemFont(ofSize: 10),
+                 color: snapshot.notice != nil && !provider.stale ? .systemOrange : .secondaryLabelColor,
+                 alignment: .left)
+        for (index, row) in snapshot.windows.prefix(Self.maxRows).enumerated() {
+            drawRow(row, stale: provider.stale, rect: NSRect(x: x, y: 52 + CGFloat(index) * 48, width: width, height: 45))
         }
     }
 
-    private func drawRow(tag: String, usage: UsageWindow?, rect: NSRect) {
+    private func drawRow(_ usage: UsageWindow, stale: Bool, rect: NSRect) {
         let labelRect = NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: 16)
-        drawText(tag, in: labelRect,
+        drawText(usage.displayTitle, in: NSRect(x: rect.minX, y: rect.minY, width: rect.width - 82, height: 16),
                  font: .systemFont(ofSize: 11, weight: .semibold), color: .labelColor, alignment: .left)
-        let percentage = usage.map { "\($0.remainingPercent)% 剩余" } ?? "无数据"
+        let percentage = usage.usedPercent == 100 ? "Limit reached" : "\(usage.remainingText) left"
         drawText(percentage, in: labelRect,
+                 font: .monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                 color: stale ? .secondaryLabelColor : Seg.color(remaining: usage.remainingPercent), alignment: .right)
+        let barRect = NSRect(x: rect.minX, y: rect.minY + 17, width: rect.width, height: 8)
+        Seg.draw(in: barRect, remaining: usage.remainingPercent, count: 16, gap: 2, hasData: true, stale: stale)
+        let reset = usage.resetLabel ?? usage.resetsAt.map { df.string(from: $0) }
+        let detail = stale ? "Waiting for an update" : reset.map { "Resets " + $0 } ?? "Reset time unavailable"
+        drawText(detail, in: NSRect(x: rect.minX, y: rect.minY + 27, width: rect.width, height: 15),
                  font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
                  color: .secondaryLabelColor, alignment: .right)
-        let barRect = NSRect(x: rect.minX, y: rect.minY + 17, width: rect.width, height: 8)
-        Seg.draw(in: barRect, remaining: usage?.remainingPercent ?? 0, count: 16, gap: 2, hasData: usage != nil)
-        if let usage {
-            let reset = usage.resetLabel ?? usage.resetsAt.map { df.string(from: $0) }
-            drawText(reset.map { "重置 " + $0 } ?? "重置未知",
-                     in: NSRect(x: rect.minX, y: rect.minY + 27, width: rect.width, height: 15),
-                     font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-                     color: .secondaryLabelColor, alignment: .right)
-        }
     }
 }
 
 // MARK: - Demo data (for screenshots / preview)
 
 enum DemoData {
-    static func claude() -> UsageSnapshot {
-        var snap = UsageSnapshot()
-        let cal = Calendar.current
-        snap.fiveHour = UsageWindow(title: "5 小时", usedPercent: 55,
-                                    resetsAt: cal.date(byAdding: .minute, value: 132, to: Date()))
-        snap.weekly = UsageWindow(title: "周限额", usedPercent: 12,
-                                  resetsAt: cal.date(byAdding: .hour, value: 96, to: Date()))
-        return snap
-    }
-
-    static func codex() -> UsageSnapshot {
-        var snap = UsageSnapshot()
-        let cal = Calendar.current
-        snap.fiveHour = UsageWindow(title: "5 小时", usedPercent: 8,
-                                    resetsAt: cal.date(byAdding: .minute, value: 218, to: Date()))
-        snap.weekly = UsageWindow(title: "周限额", usedPercent: 86,
-                                  resetsAt: cal.date(byAdding: .hour, value: 51, to: Date()))
-        return snap
-    }
-
-    static func gemini() -> UsageSnapshot {
-        UsageSnapshot(fiveHour: UsageWindow(title: "5 小时", usedPercent: 26, resetsAt: nil, resetLabel: "17:30"),
-                      weekly: UsageWindow(title: "周限额", usedPercent: 41, resetsAt: nil, resetLabel: "12月3日 09:15"))
-    }
-
     static func providers() -> [ProviderUsage] {
-        [ProviderUsage(label: "Claude Code", snapshot: claude()),
-         ProviderUsage(label: "Codex", snapshot: codex()),
-         ProviderUsage(label: "Gemini", snapshot: gemini())]
+        let now = Date()
+        let claude = UsageSnapshot(windows: [
+            UsageWindow(title: "5 hours", usedPercent: 55, resetsAt: now.addingTimeInterval(7920)),
+            UsageWindow(title: "Weekly", usedPercent: 12, resetsAt: now.addingTimeInterval(345600)),
+            UsageWindow(title: "Weekly", usedPercent: 35, resetsAt: now.addingTimeInterval(345600), scope: "Sonnet")
+        ], source: "Claude Code")
+        let codex = UsageSnapshot(windows: [
+            UsageWindow(title: "Weekly", usedPercent: 86, resetsAt: now.addingTimeInterval(183600))
+        ], source: "Codex")
+        let gemini = UsageSnapshot(windows: [
+            UsageWindow(title: "5 hours", usedPercent: 26, resetsAt: now.addingTimeInterval(13500)),
+            UsageWindow(title: "Weekly", usedPercent: 41, resetsAt: now.addingTimeInterval(250000))
+        ], source: "Chrome")
+        return [ProviderUsage(provider: .claude, snapshot: claude),
+                ProviderUsage(provider: .codex, snapshot: codex),
+                ProviderUsage(provider: .gemini, snapshot: gemini)]
     }
 }
 
@@ -855,51 +635,9 @@ final class MenuBarPreview: NSView {
     var providers: [ProviderUsage] = []
     override var isFlipped: Bool { true }
 
-    /// Same layout as AppDelegate.statusSegment but drawn in explicit white so it
-    /// reads on the dark preview strip (offscreen has no menu-bar auto-tinting).
-    private func segment(_ label: String, window: (remaining: Int, tag: String)?) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let white = NSColor.white
-        out.append(NSAttributedString(string: label + " ",
-            attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: white]))
-        guard let window else {
-            out.append(NSAttributedString(string: "--",
-                attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: white]))
-            return out
-        }
-        out.append(NSAttributedString(string: window.tag + " ",
-            attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: white]))
-        if let base = NSImage(systemSymbolName: AppDelegate.batterySymbol(for: window.remaining),
-                              accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-            let img = base.withSymbolConfiguration(cfg) ?? base
-            let tinted = NSImage(size: img.size, flipped: false) { rect in
-                img.draw(in: rect)
-                white.set()
-                rect.fill(using: .sourceAtop)
-                return true
-            }
-            let att = NSTextAttachment()
-            att.image = tinted
-            att.bounds = CGRect(x: 0, y: -2.5, width: img.size.width, height: img.size.height)
-            out.append(NSAttributedString(attachment: att))
-        }
-        out.append(NSAttributedString(string: " \(window.remaining)%",
-            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
-                         .foregroundColor: white]))
-        return out
-    }
-
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let title = NSMutableAttributedString()
-        for (index, provider) in providers.enumerated() {
-            if index > 0 {
-                title.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 13)]))
-            }
-            let label = provider.label == "Claude Code" ? "Claude" : provider.label
-            title.append(segment(label, window: provider.headline))
-        }
+        let title = AppDelegate.statusTitle(for: providers, preview: true)
         let size = title.size()
         let x = (bounds.width - size.width) / 2
         let y = (bounds.height - size.height) / 2
@@ -916,7 +654,7 @@ enum Screenshot {
 
         let providers = DemoData.providers()
         let dropdown = ProviderUsageView(frame: NSRect(x: 0, y: 0, width: 660, height: 138))
-        dropdown.providers = providers
+        dropdown.update(providers)
         write(CanvasView(content: dropdown, background: .windowBackgroundColor),
               to: dir, name: "dropdown.png")
 
@@ -1042,12 +780,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
     private let touchUsageView = ProviderTouchBarView(frame: NSRect(x: 0, y: 0, width: 660, height: 30))
     private var touchBarPanel: TouchBarHostPanel?
     private var timer: Timer?
-    private var isRefreshing = false
-    private var snapshot: UsageSnapshot?
-    private var codexSnapshot: UsageSnapshot?
-    private var geminiSnapshot: UsageSnapshot?
-    private var claudeError: String?
-    private var codexError: String?
+    private var inFlight: Set<Provider> = []
+    private var local: [Provider: UsageSnapshot] = [:]
+    private var web: [Provider: UsageSnapshot] = [:]
+    private var errors: [Provider: String] = [:]
+    private var hidden = Set((UserDefaults.standard.stringArray(forKey: "hiddenProviders") ?? [])
+        .compactMap(Provider.init(rawValue:)))
+    private let visibilityMenu = NSMenu()
+    private let moreItem = NSMenuItem(title: "More Limits", action: nil, keyEquivalent: "")
     private let demo: Bool
 
     init(demo: Bool = false) {
@@ -1057,38 +797,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        configureStatusItem()
+        if hidden.count == Provider.allCases.count { hidden = [] }
+        updateUsagePresentation()
         configureMenu()
         configureTouchBar()
-        if demo {
-            applyDemo()
-        } else {
-            DistributedNotificationCenter.default().addObserver(
-                self, selector: #selector(geminiDidUpdate(_:)), name: GeminiBridge.notificationName, object: nil,
-                suspensionBehavior: .coalesce)
-            refresh()
-            timer = Timer.scheduledTimer(withTimeInterval: Config.pollInterval, repeats: true) { [weak self] _ in
-                self?.refresh()
-            }
+        guard !demo else { return }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(browserDidUpdate(_:)), name: BrowserBridge.notificationName,
+            object: nil, suspensionBehavior: .coalesce)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wake(_:)),
+                                                         name: NSWorkspace.didWakeNotification, object: nil)
+        refresh()
+        timer = Timer.scheduledTimer(withTimeInterval: Config.pollInterval, repeats: true) { [weak self] _ in
+            self?.refresh()
         }
     }
 
-    private func applyDemo() {
-        snapshot = DemoData.claude()
-        codexSnapshot = DemoData.codex()
-        geminiSnapshot = DemoData.gemini()
-        updateUsagePresentation()
-    }
+    @objc private func wake(_ notification: Notification) { refresh() }
 
     func applicationWillTerminate(_ note: Notification) {
         timer?.invalidate()
         codexClient.stop()
         DistributedNotificationCenter.default().removeObserver(self)
-    }
-
-    private func configureStatusItem() {
-        guard statusItem.button != nil else { return }
-        updateUsagePresentation()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     private func configureMenu() {
@@ -1096,33 +827,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         let usageItem = NSMenuItem()
         usageItem.view = menuUsageView
         menu.addItem(usageItem)
+        menu.addItem(moreItem)
         menu.addItem(.separator())
 
-        let refreshItem = NSMenuItem(title: "立即刷新", action: #selector(refreshFromMenu), keyEquivalent: "r")
+        let refreshItem = NSMenuItem(title: "Refresh Now", action: #selector(refreshFromMenu), keyEquivalent: "r")
         refreshItem.target = self
         menu.addItem(refreshItem)
 
-        let geminiSetupItem = NSMenuItem(title: "连接 Gemini（Chrome）…", action: #selector(setUpGemini), keyEquivalent: "")
-        geminiSetupItem.target = self
-        geminiSetupItem.isEnabled = !demo
-        menu.addItem(geminiSetupItem)
+        let visibility = NSMenuItem(title: "Show Services", action: nil, keyEquivalent: "")
+        visibility.submenu = visibilityMenu
+        visibilityMenu.autoenablesItems = false
+        menu.addItem(visibility)
+        let pages = NSMenuItem(title: "Open Usage Page", action: nil, keyEquivalent: "")
+        let pagesMenu = NSMenu()
+        pages.submenu = pagesMenu
+        menu.addItem(pages)
+        for provider in Provider.allCases {
+            let option = NSMenuItem(title: provider.label, action: #selector(toggleProvider(_:)), keyEquivalent: "")
+            option.representedObject = provider.rawValue
+            option.target = self
+            visibilityMenu.addItem(option)
+            let page = NSMenuItem(title: provider.label, action: #selector(openUsagePage(_:)), keyEquivalent: "")
+            page.representedObject = provider.rawValue
+            page.target = self
+            pagesMenu.addItem(page)
+        }
+        updateVisibilityMenu()
 
-        let geminiUsageItem = NSMenuItem(title: "打开 Gemini 用量页", action: #selector(openGeminiUsage), keyEquivalent: "")
-        geminiUsageItem.target = self
-        menu.addItem(geminiUsageItem)
+        let setupItem = NSMenuItem(title: "Connect Chrome Extension…", action: #selector(setUpBrowser), keyEquivalent: "")
+        setupItem.target = self
+        if !demo { menu.addItem(setupItem) }
+        menu.addItem(.separator())
 
-        let touchBarItem = NSMenuItem(title: "显示 Touch Bar", action: #selector(showTouchBar), keyEquivalent: "t")
+        let touchBarItem = NSMenuItem(title: "Show Touch Bar", action: #selector(showTouchBar), keyEquivalent: "t")
         touchBarItem.target = self
         menu.addItem(touchBarItem)
 
-        let quitItem = NSMenuItem(title: "退出 AI Usage Bar", action: #selector(quit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit AI Usage Bar", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         statusItem.menu = menu
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        refreshGemini()
+        refreshBrowserData()
         NSApp.activate(ignoringOtherApps: true)
     }
     func menuDidClose(_ menu: NSMenu) { showTouchBar() }
@@ -1162,49 +910,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         if !demo { refresh() }
     }
 
-    @objc private func setUpGemini() {
+    private func updateVisibilityMenu() {
+        for item in visibilityMenu.items {
+            guard let key = item.representedObject as? String, let provider = Provider(rawValue: key) else { continue }
+            item.state = hidden.contains(provider) ? .off : .on
+            item.isEnabled = hidden.contains(provider) || hidden.count < Provider.allCases.count - 1
+        }
+    }
+
+    @objc private func toggleProvider(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String, let provider = Provider(rawValue: key) else { return }
+        if hidden.contains(provider) {
+            hidden.remove(provider)
+        } else if hidden.count < Provider.allCases.count - 1 {
+            hidden.insert(provider)
+        }
+        if !demo { UserDefaults.standard.set(hidden.map(\.rawValue), forKey: "hiddenProviders") }
+        updateVisibilityMenu()
+        updateUsagePresentation()
+        if !demo && !hidden.contains(provider) { refresh() }
+    }
+
+    @objc private func setUpBrowser() {
         let alert = NSAlert()
         let extensionFolder = Bundle.main.resourceURL?.appendingPathComponent("Gemini Chrome Extension", isDirectory: true)
         guard let extensionFolder, FileManager.default.fileExists(atPath: extensionFolder.path),
               let executable = Bundle.main.executableURL else {
-            alert.messageText = "需要先打包 AI Usage Bar"
-            alert.informativeText = "运行 scripts/build-app.sh，然后从 build 文件夹打开应用。"
+            alert.messageText = "Build AI Usage Bar first"
+            alert.informativeText = "Run scripts/build-app.sh, then open the app in the build folder."
+            alert.addButton(withTitle: "Close")
             alert.runModal()
             return
         }
         do {
-            try GeminiBridge.registerChromeHost(executable: executable)
-            alert.messageText = "在 Chrome 中加载 Gemini 扩展"
-            alert.informativeText = "打开 chrome://extensions，启用「开发者模式」，点击「加载已解压的扩展程序」，并选择 Gemini Chrome Extension 文件夹。然后在 Chrome 中打开已登录的 Gemini 用量页。"
-            alert.addButton(withTitle: "显示扩展文件夹")
-            alert.addButton(withTitle: "关闭")
+            try BrowserBridge.registerChromeHost(executable: executable)
+            alert.messageText = "Connect AI Usage Bar to Chrome"
+            alert.informativeText = "Open chrome://extensions. If the extension is installed, click Reload. Otherwise, enable Developer mode, click Load unpacked and select the Gemini Chrome Extension folder.\n\nClick the extension icon, choose a service and keep its usage tab open. Chrome asks for permission separately for Claude and GPT."
+            alert.addButton(withTitle: "Show Extension Folder")
+            alert.addButton(withTitle: "Close")
             if alert.runModal() == .alertFirstButtonReturn {
                 NSWorkspace.shared.activateFileViewerSelecting([extensionFolder])
             }
         } catch {
-            alert.messageText = "无法连接 Chrome"
-            alert.informativeText = error.localizedDescription
+            alert.messageText = "Could not connect to Chrome"
+            alert.informativeText = "Could not register the extension. Check that Chrome is installed and the NativeMessagingHosts folder is writable."
+            alert.addButton(withTitle: "Close")
             alert.runModal()
         }
     }
 
-    @objc private func openGeminiUsage() {
+    @objc private func openUsagePage(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String, let provider = Provider(rawValue: key) else { return }
         let workspace = NSWorkspace.shared
         if let chrome = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
-            workspace.open([GeminiBridge.usageURL], withApplicationAt: chrome,
+            workspace.open([provider.usageURL], withApplicationAt: chrome,
                            configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
         } else {
-            workspace.open(GeminiBridge.usageURL)
+            workspace.open(provider.usageURL)
         }
     }
 
-    @objc private func geminiDidUpdate(_ notification: Notification) {
-        DispatchQueue.main.async { [weak self] in self?.refreshGemini() }
+    @objc private func browserDidUpdate(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.refreshBrowserData() }
     }
 
-    private func refreshGemini() {
+    private func refreshBrowserData() {
         guard !demo else { return }
-        geminiSnapshot = GeminiBridge.readUsage()
+        for provider in Provider.allCases {
+            web[provider] = BrowserBridge.readUsage(for: provider)
+        }
         updateUsagePresentation()
     }
 
@@ -1224,110 +998,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
     }
 
     private func refresh() {
-        refreshGemini()
-        guard !isRefreshing else { return }
-        isRefreshing = true
-
-        let group = DispatchGroup()
-
-        group.enter()
-        client.readUsage { [weak self] result in
-            DispatchQueue.main.async {
-                defer { group.leave() }
-                guard let self else { return }
-                switch result {
-                case .success(let newSnapshot):
-                    self.snapshot = newSnapshot
-                    self.claudeError = nil
-                case .failure(let error):
-                    self.claudeError = error.localizedDescription
+        refreshBrowserData()
+        for provider in [Provider.claude, .codex] where !hidden.contains(provider) {
+            guard inFlight.insert(provider).inserted else { continue }
+            let completion: (Result<UsageSnapshot, Error>) -> Void = { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.inFlight.remove(provider)
+                    switch result {
+                    case .success(let snapshot):
+                        self.local[provider] = snapshot
+                        self.errors[provider] = nil
+                    case .failure(let error):
+                        let reason = (error as? LocalizedError)?.errorDescription
+                        self.errors[provider] = reason.flatMap { UsageText.containsHan($0) ? nil : $0 }
+                            ?? "Unable to refresh. Check your connection and try again."
+                    }
+                    self.updateUsagePresentation()
                 }
-                self.updateUsagePresentation()
+            }
+            if provider == .claude {
+                client.readUsage(completion)
+            } else {
+                codexClient.readUsage(completion)
             }
         }
-
-        group.enter()
-        codexClient.readUsage { [weak self] result in
-            DispatchQueue.main.async {
-                defer { group.leave() }
-                guard let self else { return }
-                switch result {
-                case .success(let snap):
-                    self.codexSnapshot = snap
-                    self.codexError = nil
-                case .failure(let error):
-                    self.codexError = error.localizedDescription
-                }
-                self.updateUsagePresentation()
-            }
-        }
-
-        group.notify(queue: .main) { [weak self] in self?.isRefreshing = false }
     }
 
     private func updateUsagePresentation() {
-        let geminiIsStale = geminiSnapshot.map { Date().timeIntervalSince($0.fetchedAt) >= GeminiBridge.staleAfter } ?? false
-        let providers = [
-            ProviderUsage(label: "Claude Code", snapshot: snapshot,
-                          status: claudeError.map { "读取失败：\($0)" } ?? "正在读取额度…"),
-            ProviderUsage(label: "Codex", snapshot: codexSnapshot,
-                          status: codexError.map { "读取失败：\($0)" } ?? "正在读取额度…"),
-            ProviderUsage(label: "Gemini", snapshot: geminiSnapshot, status: "等待 Chrome 同步", stale: geminiIsStale)
-        ]
-        menuUsageView.providers = providers
-        touchUsageView.providers = providers
-        guard let button = statusItem.button else { return }
-
-        let title = NSMutableAttributedString()
-        for (index, provider) in providers.enumerated() {
-            if index > 0 {
-                title.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 12)]))
-            }
-            let label = provider.label == "Claude Code" ? "Claude" : provider.label
-            title.append(statusSegment(label + (provider.stale ? "*" : ""), window: provider.headline))
+        let all = demo ? DemoData.providers() : Provider.allCases.map {
+            ProviderUsage.resolve($0, local: local[$0], error: errors[$0], web: web[$0])
         }
+        let providers = all.filter { !hidden.contains($0.provider) }
+        menuUsageView.update(providers)
+        touchUsageView.providers = providers
+        let extra = NSMenu()
+        for provider in providers {
+            let windows = provider.snapshot?.windows ?? []
+            for window in windows.dropFirst(ProviderUsageView.maxRows) {
+                let reset = window.resetLabel ?? window.resetsAt.map { UsageText.timestamp.string(from: $0) }
+                let suffix = provider.stale ? " · Cached" : reset.map { " · Resets \($0)" } ?? ""
+                let line = "\(provider.provider.label) · \(window.displayTitle) · \(window.remainingText) left\(suffix)"
+                extra.addItem(withTitle: line, action: nil, keyEquivalent: "")
+            }
+        }
+        moreItem.submenu = extra
+        moreItem.isHidden = extra.items.isEmpty
+        guard let button = statusItem.button else { return }
         button.image = nil
         button.imagePosition = .noImage
-        button.attributedTitle = title
+        button.attributedTitle = Self.statusTitle(for: providers)
         button.toolTip = providers.map(tooltip).joined(separator: "\n")
+        button.setAccessibilityLabel(button.toolTip)
     }
 
-    /// One "Label tag [battery] NN%" chunk for the status bar. No explicit text
-    /// color so the menu bar keeps adapting it to light/dark appearance.
-    private func statusSegment(_ label: String, window: (remaining: Int, tag: String)?) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let textFont = NSFont.systemFont(ofSize: 12)
-        out.append(NSAttributedString(string: label + " ", attributes: [.font: textFont]))
-        if let window {
-            out.append(NSAttributedString(
-                string: window.tag + " ",
-                attributes: [.font: NSFont.systemFont(ofSize: 10)]))
-            if let base = NSImage(systemSymbolName: Self.batterySymbol(for: window.remaining), accessibilityDescription: nil) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-                let img = base.withSymbolConfiguration(cfg) ?? base
-                img.isTemplate = true
-                let att = NSTextAttachment()
-                att.image = img
-                att.bounds = CGRect(x: 0, y: -2.5, width: img.size.width, height: img.size.height)
-                out.append(NSAttributedString(attachment: att))
+    static func statusTitle(for providers: [ProviderUsage], preview: Bool = false) -> NSAttributedString {
+        let title = NSMutableAttributedString()
+        let font = NSFont.systemFont(ofSize: 12)
+        for (index, provider) in providers.enumerated() {
+            let prefix = index == 0 ? "" : "   "
+            let mark = provider.stale ? "*" : (provider.snapshot?.notice != nil ? "!" : "")
+            let label = prefix + provider.provider.shortLabel + mark + " "
+            title.append(NSAttributedString(string: label, attributes: [.font: font]))
+            guard let window = provider.headline else {
+                title.append(NSAttributedString(string: "--", attributes: [.font: font]))
+                continue
             }
-            out.append(NSAttributedString(
-                string: " \(window.remaining)%",
+            let tag = window.scope == nil ? window.tag : "model"
+            title.append(NSAttributedString(string: tag + " ", attributes: [.font: NSFont.systemFont(ofSize: 10)]))
+            if let base = NSImage(systemSymbolName: batterySymbol(for: window.remainingPercent), accessibilityDescription: nil) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+                let image = base.withSymbolConfiguration(cfg) ?? base
+                let attachment = NSTextAttachment()
+                if preview {
+                    attachment.image = NSImage(size: image.size, flipped: false) { rect in
+                        image.draw(in: rect)
+                        NSColor.white.set()
+                        rect.fill(using: .sourceAtop)
+                        return true
+                    }
+                } else {
+                    image.isTemplate = true
+                    attachment.image = image
+                }
+                attachment.bounds = CGRect(x: 0, y: -2.5, width: image.size.width, height: image.size.height)
+                title.append(NSAttributedString(attachment: attachment))
+            }
+            title.append(NSAttributedString(string: " " + window.remainingText,
                 attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]))
-        } else {
-            out.append(NSAttributedString(string: "--", attributes: [.font: textFont]))
         }
-        return out
+        if preview {
+            title.addAttribute(.foregroundColor, value: NSColor.white, range: NSRange(location: 0, length: title.length))
+        }
+        return title
     }
 
     private func tooltip(_ provider: ProviderUsage) -> String {
-        if let snap = provider.snapshot, provider.headline != nil {
-            let five = snap.fiveHour?.remainingPercent.description.appending("%") ?? "--"
-            let week = snap.weekly?.remainingPercent.description.appending("%") ?? "--"
-            let stale = provider.stale ? "（缓存）" : ""
-            return "\(provider.label)\(stale)：5 小时 \(five)，周 \(week)"
-        }
-        return "\(provider.label)：\(provider.status)"
+        let label = provider.provider.label
+        guard let snapshot = provider.snapshot else { return "\(label) · \(provider.status)" }
+        let details = snapshot.windows.map { "\($0.displayTitle) \($0.remainingText)" }
+        let state = provider.stale ? ["Cached", provider.status] : [snapshot.source]
+        let fields = [label] + state + [snapshot.notice].compactMap { $0 } + details
+        return fields.joined(separator: " · ")
     }
 
     static func batterySymbol(for remaining: Int) -> String {
@@ -1356,7 +1128,7 @@ private extension NSTouchBarItem.Identifier {
 
 // MARK: - Entry
 
-if GeminiBridge.handleChromeInvocation(arguments: CommandLine.arguments) {
+if BrowserBridge.handleChromeInvocation(arguments: CommandLine.arguments) {
     exit(0)
 }
 
