@@ -341,7 +341,7 @@ final class CodexClient {
     private func initializeIfNeeded(_ completion: @escaping (Result<Void, Error>) -> Void) {
         if initialized { completion(.success(())); return }
         let params: [String: Any] = [
-            "clientInfo": ["name": "ai-usage-bar", "title": "AI Usage Bar", "version": "0.3.0"],
+            "clientInfo": ["name": "ai-usage-bar", "title": "AI Usage Bar", "version": "0.4.0"],
             "capabilities": [:],
         ]
         sendRequest(method: "initialize", params: params) { result in
@@ -439,6 +439,7 @@ func drawText(_ text: String, in rect: NSRect, font: NSFont, color: NSColor, ali
 final class ProviderTouchBarView: NSView {
     var providers: [ProviderUsage] = [] { didSet { needsDisplay = true } }
 
+    override var intrinsicContentSize: NSSize { NSSize(width: 660, height: 30) }
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -456,7 +457,7 @@ final class ProviderTouchBarView: NSView {
     }
 
     private func drawSide(_ provider: ProviderUsage, rect: NSRect) {
-        let headerW: CGFloat = 50
+        let headerW: CGFloat = rect.width < 190 ? 40 : 50
         let title = provider.provider.shortLabel
         drawText(title, in: NSRect(x: rect.minX, y: rect.midY - 8, width: headerW, height: 16),
                  font: .systemFont(ofSize: 11, weight: .bold), color: .labelColor, alignment: .left)
@@ -480,19 +481,25 @@ final class ProviderTouchBarView: NSView {
         }
     }
 
-    private func drawMiniRow(tag: String, usage: UsageWindow?, rect: NSRect) {
-        let tagW: CGFloat = 34
+    private func drawMiniRow(tag: String, usage: UsageWindow, rect: NSRect) {
+        let tagW: CGFloat = tag.count <= 3 ? 20 : 34
         let pctW: CGFloat = 30
         let spacing: CGFloat = 5
         drawText(tag, in: NSRect(x: rect.minX, y: rect.minY - 1, width: tagW, height: rect.height + 2),
                  font: .systemFont(ofSize: 9, weight: .medium), color: .secondaryLabelColor, alignment: .left)
-        let barRect = NSRect(x: rect.minX + tagW + spacing, y: rect.minY + 1,
-                             width: rect.width - tagW - pctW - spacing * 2, height: rect.height - 2)
-        if barRect.width > 16 {
-            Seg.draw(in: barRect, remaining: usage?.remainingPercent ?? 0, count: 8, gap: 2, hasData: usage != nil)
+        var endX = rect.maxX
+        if rect.width >= 400, let reset = usage.resetLabel ?? usage.resetsAt.map({ UsageText.timestamp.string(from: $0) }) {
+            endX -= 138
+            drawText("Resets " + reset, in: NSRect(x: endX + 8, y: rect.minY - 1, width: 130, height: rect.height + 2),
+                     font: .systemFont(ofSize: 10), color: .secondaryLabelColor, alignment: .right)
         }
-        let pct = usage?.remainingText ?? "--"
-        drawText(pct, in: NSRect(x: rect.maxX - pctW, y: rect.minY - 1, width: pctW, height: rect.height + 2),
+        let barRect = NSRect(x: rect.minX + tagW + spacing, y: rect.minY + 1,
+                             width: endX - rect.minX - tagW - pctW - spacing * 2, height: rect.height - 2)
+        if barRect.width > 16 {
+            let count = max(4, min(32, Int(barRect.width / 10)))
+            Seg.draw(in: barRect, remaining: usage.remainingPercent, count: count, gap: 2, hasData: true)
+        }
+        drawText(usage.remainingText, in: NSRect(x: endX - pctW, y: rect.minY - 1, width: pctW, height: rect.height + 2),
                  font: .monospacedDigitSystemFont(ofSize: 9, weight: .regular), color: .secondaryLabelColor, alignment: .right)
     }
 }
@@ -658,9 +665,18 @@ enum Screenshot {
         write(CanvasView(content: dropdown, background: .windowBackgroundColor),
               to: dir, name: "dropdown.png")
 
-        let touch = ProviderTouchBarView(frame: NSRect(x: 0, y: 0, width: 660, height: 30))
-        touch.providers = providers
-        write(CanvasView(content: touch, background: .black), to: dir, name: "touchbar.png")
+        let examples: [(String, Set<Provider>)] = [
+            ("touchbar.png", Set(Provider.allCases)),
+            ("touchbar-gpt-gemini.png", [.codex, .gemini]),
+            ("touchbar-gpt.png", [.codex])
+        ]
+        for (name, services) in examples {
+            var selection = ServiceSelection()
+            selection.select(services, on: .touchBar)
+            let touch = ProviderTouchBarView(frame: NSRect(x: 0, y: 0, width: 660, height: 30))
+            touch.providers = selection.visible(providers, on: .touchBar)
+            write(CanvasView(content: touch, background: .black), to: dir, name: name)
+        }
 
         let menubar = MenuBarPreview(frame: NSRect(x: 0, y: 0, width: 410, height: 28))
         menubar.providers = providers
@@ -771,7 +787,8 @@ enum AppIcon {
 
 // MARK: - App
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouchBarDelegate {
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let client = UsageClient()
     private let codexClient = CodexClient()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -784,20 +801,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
     private var local: [Provider: UsageSnapshot] = [:]
     private var web: [Provider: UsageSnapshot] = [:]
     private var errors: [Provider: String] = [:]
-    private var hidden = Set((UserDefaults.standard.stringArray(forKey: "hiddenProviders") ?? [])
-        .compactMap(Provider.init(rawValue:)))
-    private let visibilityMenu = NSMenu()
+    private let serviceControls: ServiceControls
     private let moreItem = NSMenuItem(title: "More Limits", action: nil, keyEquivalent: "")
     private let demo: Bool
 
     init(demo: Bool = false) {
         self.demo = demo
+        serviceControls = ServiceControls(defaults: demo ? nil : .standard)
         super.init()
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        if hidden.count == Provider.allCases.count { hidden = [] }
+        serviceControls.onChange = { [weak self] newlyVisible in
+            guard let self else { return }
+            if self.demo || newlyVisible.isEmpty {
+                self.updateUsagePresentation()
+            } else {
+                self.refresh(only: newlyVisible)
+            }
+        }
         updateUsagePresentation()
         configureMenu()
         configureTouchBar()
@@ -809,7 +832,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
                                                          name: NSWorkspace.didWakeNotification, object: nil)
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: Config.pollInterval, repeats: true) { [weak self] _ in
-            self?.refresh()
+            Task { @MainActor in self?.refresh() }
         }
     }
 
@@ -834,25 +857,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         refreshItem.target = self
         menu.addItem(refreshItem)
 
-        let visibility = NSMenuItem(title: "Show Services", action: nil, keyEquivalent: "")
-        visibility.submenu = visibilityMenu
-        visibilityMenu.autoenablesItems = false
-        menu.addItem(visibility)
+        menu.addItem(serviceControls.menuBarItem)
+        menu.addItem(serviceControls.touchBarItem)
         let pages = NSMenuItem(title: "Open Usage Page", action: nil, keyEquivalent: "")
         let pagesMenu = NSMenu()
         pages.submenu = pagesMenu
         menu.addItem(pages)
         for provider in Provider.allCases {
-            let option = NSMenuItem(title: provider.label, action: #selector(toggleProvider(_:)), keyEquivalent: "")
-            option.representedObject = provider.rawValue
-            option.target = self
-            visibilityMenu.addItem(option)
             let page = NSMenuItem(title: provider.label, action: #selector(openUsagePage(_:)), keyEquivalent: "")
             page.representedObject = provider.rawValue
             page.target = self
             pagesMenu.addItem(page)
         }
-        updateVisibilityMenu()
 
         let setupItem = NSMenuItem(title: "Connect Chrome Extension…", action: #selector(setUpBrowser), keyEquivalent: "")
         setupItem.target = self
@@ -877,9 +893,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
 
     private func configureTouchBar() {
         let touchBar = NSTouchBar()
-        touchBar.delegate = self
-        touchBar.defaultItemIdentifiers = [.usage]
-        touchBar.customizationIdentifier = NSTouchBar.CustomizationIdentifier("com.claudeusagebar.touchbar")
+        let usage = NSCustomTouchBarItem(identifier: .usage)
+        touchUsageView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        usage.view = touchUsageView
+        let picker = serviceControls.picker
+        touchBar.templateItems = [usage, picker]
+        touchBar.defaultItemIdentifiers = [.usage, picker.identifier]
 
         let hostView = TouchBarHostView(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
         hostView.touchBar = touchBar
@@ -899,36 +918,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         touchBarPanel = panel
     }
 
-    func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
-        guard identifier == .usage else { return nil }
-        let item = NSCustomTouchBarItem(identifier: identifier)
-        item.view = touchUsageView
-        return item
-    }
-
     @objc private func refreshFromMenu() {
         if !demo { refresh() }
-    }
-
-    private func updateVisibilityMenu() {
-        for item in visibilityMenu.items {
-            guard let key = item.representedObject as? String, let provider = Provider(rawValue: key) else { continue }
-            item.state = hidden.contains(provider) ? .off : .on
-            item.isEnabled = hidden.contains(provider) || hidden.count < Provider.allCases.count - 1
-        }
-    }
-
-    @objc private func toggleProvider(_ item: NSMenuItem) {
-        guard let key = item.representedObject as? String, let provider = Provider(rawValue: key) else { return }
-        if hidden.contains(provider) {
-            hidden.remove(provider)
-        } else if hidden.count < Provider.allCases.count - 1 {
-            hidden.insert(provider)
-        }
-        if !demo { UserDefaults.standard.set(hidden.map(\.rawValue), forKey: "hiddenProviders") }
-        updateVisibilityMenu()
-        updateUsagePresentation()
-        if !demo && !hidden.contains(provider) { refresh() }
     }
 
     @objc private func setUpBrowser() {
@@ -976,7 +967,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
 
     private func refreshBrowserData() {
         guard !demo else { return }
-        for provider in Provider.allCases {
+        for provider in serviceControls.selection.active {
             web[provider] = BrowserBridge.readUsage(for: provider)
         }
         updateUsagePresentation()
@@ -997,9 +988,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         panel.setFrameOrigin(NSPoint(x: frame.maxX - 1, y: frame.maxY - 1))
     }
 
-    private func refresh() {
+    private func refresh(only requested: Set<Provider>? = nil) {
         refreshBrowserData()
-        for provider in [Provider.claude, .codex] where !hidden.contains(provider) {
+        let active = serviceControls.selection.active
+        for provider in [Provider.claude, .codex] where active.contains(provider) && (requested?.contains(provider) ?? true) {
             guard inFlight.insert(provider).inserted else { continue }
             let completion: (Result<UsageSnapshot, Error>) -> Void = { [weak self] result in
                 DispatchQueue.main.async {
@@ -1029,9 +1021,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTouc
         let all = demo ? DemoData.providers() : Provider.allCases.map {
             ProviderUsage.resolve($0, local: local[$0], error: errors[$0], web: web[$0])
         }
-        let providers = all.filter { !hidden.contains($0.provider) }
+        let selection = serviceControls.selection
+        let providers = selection.visible(all, on: .menuBar)
         menuUsageView.update(providers)
-        touchUsageView.providers = providers
+        touchUsageView.providers = selection.visible(all, on: .touchBar)
         let extra = NSMenu()
         for provider in providers {
             let windows = provider.snapshot?.windows ?? []
@@ -1148,7 +1141,9 @@ if let iconPath = env["AI_USAGE_ICON"], !iconPath.isEmpty {
     exit(0)
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate(demo: env["AI_USAGE_DEMO"] == "1")
-app.delegate = delegate
-app.run()
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate(demo: env["AI_USAGE_DEMO"] == "1")
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+}

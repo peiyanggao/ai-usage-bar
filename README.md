@@ -5,7 +5,7 @@ A native Swift/AppKit menu bar and Touch Bar app for macOS. Track remaining
 The dropdown adapts to the windows your account reports. The app and extension
 use English, including on Macs with a different system language.
 
-[Download v0.3.0 for Apple silicon](https://github.com/peiyanggao/ai-usage-bar/releases/download/v0.3.0/AI-Usage-Bar.zip) · [Chrome setup](#connect-gemini-in-chrome) · [中文设置步骤](#中文设置步骤)
+[Download v0.4.0 for Mac](https://github.com/peiyanggao/ai-usage-bar/releases/download/v0.4.0/AI-Usage-Bar.zip) · [Choose services](#choose-services) · [Chrome setup](#connect-gemini-in-chrome) · [中文设置步骤](#中文设置步骤)
 
 > **Unofficial.** This project is not affiliated with, endorsed by, or supported by
 > Anthropic, OpenAI, or Google. Provider names are trademarks of their respective owners.
@@ -24,18 +24,43 @@ use English, including on Macs with a different system language.
   </tr>
 </table>
 
-<p align="center"><sub><b>Touch Bar — Claude | GPT | Gemini</b></sub></p>
-<p align="center"><img src="docs/screenshots/touchbar.png" alt="Touch Bar showing Claude Code, Codex, and Gemini usage" width="660"></p>
+## Choose services
+
+Click AI Usage Bar in the macOS menu bar. Choose **Menu Bar Services** to
+change the status item and its dropdown. The Touch Bar follows that choice
+until you customize **Touch Bar Services**. Both bars start with all three
+services on a fresh install. Upgrading preserves your previous selection.
+
+| To show on the Touch Bar | Choose under **Touch Bar Services** |
+| --- | --- |
+| GPT and Gemini | Leave **GPT / Codex** and **Gemini** checked. With all three visible, click **Claude** once. |
+| GPT alone | Select **GPT Only**. There are shortcuts for Claude and Gemini too. |
+| All three | Select **Show All**. |
+| Whatever is on the menu bar | Turn on **Match Menu Bar**. |
+
+You can also select **Show Touch Bar** and tap **Services** on the Touch Bar
+itself. Tap the services you want to show or hide, then close the picker.
+Changes take effect immediately and persist across launches. Each bar keeps
+at least one service visible.
+
+<p align="center"><sub><b>Touch Bar usage area · All services</b></sub></p>
+<p align="center"><img src="docs/screenshots/touchbar.png" alt="Claude, GPT and Gemini" width="660"></p>
+<p align="center"><sub><b>GPT and Gemini</b></sub></p>
+<p align="center"><img src="docs/screenshots/touchbar-gpt-gemini.png" alt="GPT and Gemini sharing the available width" width="660"></p>
+<p align="center"><sub><b>GPT only</b></sub></p>
+<p align="center"><img src="docs/screenshots/touchbar-gpt.png" alt="GPT weekly usage with its reset time" width="660"></p>
 
 ## What the bar shows
 
-- **Show Services** lets you choose which services appear. The app remembers your choices.
+- The app refreshes services visible on either bar. Hiding a service on both
+  bars stops native polling for it. Close its Chrome usage tab to stop web sync.
 - Each column shows the available windows, the source, and when it last updated.
   A weekly-only plan gets one bar. Additional model limits appear on their own rows.
   The dropdown lists up to five rows per service, with overflow under **More Limits**.
 - In the menu bar, `5h`, `1d`, `7d` and `1mo` mean five hours, daily, weekly and monthly.
   The bar usually shows the shortest shared window. A depleted shared window
-  takes priority. The Touch Bar shows up to two rows per service.
+  takes priority. The Touch Bar shows up to two rows per service. When one
+  service has enough space, it also shows the reset time if available.
 - The bar marks cached readings with `*` and hides stale percentages from the menu
   bar. The dropdown labels the last reading **Cached** for up to 24 hours.
   A `!` next to GPT indicates an account notice in the dropdown.
@@ -45,9 +70,9 @@ use English, including on Macs with a different system language.
 
 ## Connect Gemini in Chrome
 
-Version **0.3.0** includes Chrome extension **1.1.0**. Gemini uses Chrome.
+Version **0.4.0** includes the same Chrome extension **1.1.0** as v0.3.0. Gemini uses Chrome.
 Claude and GPT can also use Chrome when Claude Code or Codex is unavailable.
-If you already loaded the Gemini extension from the installed app, reload it in
+If you are upgrading from the original Gemini-only extension, reload it in
 `chrome://extensions` after updating, then refresh your usage tabs.
 
 1. **Set up the app.** Open **AI Usage Bar.app** from a permanent location. Choose
@@ -77,10 +102,23 @@ the same service, the latest web reading wins.
 
 ### 中文设置步骤
 
-**0.3.0 内含 1.1.0 版 Chrome 扩展。** 应用和扩展使用英文界面，支持识别中英文用量页。
+**选择显示的服务**
+
+v0.4.0 的通用安装包支持 Apple 芯片和 Intel 机型，需要 macOS 13 或更高版本。
+点击 Mac 菜单栏上的 AI Usage Bar。**Menu Bar Services** 控制菜单栏和下拉面板，
+**Touch Bar Services** 可以单独设置 Touch Bar。首次安装默认显示全部三家，升级会保留原有选择。
+
+- 只看 GPT 和 Gemini 时，从默认状态取消勾选 **Claude** 即可。
+- 只看 GPT 时，点击 **GPT Only**。点击 **Show All** 可恢复全部三家。
+- 开启 **Match Menu Bar** 后，Touch Bar 会跟随菜单栏。单独修改 Touch Bar 的服务时会自动解除联动。
+- 也可以点击 **Show Touch Bar**，直接在触控栏上轻点 **Services** 进行多选。每处至少保留一家，重启后仍会记住选择。
+
+**连接 Chrome**
+
+**0.4.0 内含 1.1.0 版 Chrome 扩展。** 应用和扩展使用英文界面，支持识别中英文用量页。
 菜单栏的 `5h`、`1d`、`7d`、`1mo` 分别代表 5 小时、每日、每周和每月额度，百分比代表剩余额度。
-仅有周额度的账户只显示 `7d`。 从旧版升级时，如果之前已经从应用内加载了
-Gemini 扩展，在 `chrome://extensions` 找到它，点一次「重新加载」，再刷新用量页。
+仅有周额度的账户只显示 `7d`。从 v0.3.0 原路径升级且扩展已是 1.1.0 时，可继续使用现有连接。
+如果仍在使用早期的 Gemini 专用扩展，请在 `chrome://extensions` 找到它，点一次「重新加载」，再刷新用量页。
 
 1. **连接应用。** 打开 AI Usage Bar，选择 **Connect Chrome Extension… → Show Extension Folder**。
 2. **首次加载。** 在 Chrome 地址栏输入 `chrome://extensions`，开启 **开发者模式**，
@@ -96,7 +134,7 @@ Gemini 扩展，在 `chrome://extensions` 找到它，点一次「重新加载�
    首次开启 Claude 或 GPT 网页同步时，Chrome 会单独请求相应网站的权限。
 4. **核对数值。** 登录目标账户，保持对应的用量页打开。每项服务只保留一个账户的用量页，
    多个账户同时同步时以最近一次网页读数为准。菜单栏显示剩余百分比，
-   下拉面板会注明数据来源。**Show Services** 可以隐藏暂时不用的服务。
+   下拉面板会注明数据来源。隐藏服务不会关闭网页，如需停止网页同步，请关闭相应用量页。
 
 在用量页固定扩展图标后，**OK** 表示同步成功，**?** 提示检查登录状态和用量页，
 **!** 提示重新连接 Chrome 扩展。网页约每 3 分钟自动刷新一次，刷新标签页可立即同步。
@@ -152,15 +190,15 @@ Gemini CLI, Antigravity, and API billing have separate quotas.
 ## Download & install
 
 Download [AI-Usage-Bar.zip](https://github.com/peiyanggao/ai-usage-bar/releases/latest/download/AI-Usage-Bar.zip)
-for **Apple silicon**. Unzip it, quit any running copy of AI Usage Bar and move
+for **Apple silicon and Intel**. Unzip it, quit any running copy of AI Usage Bar and move
 **AI Usage Bar.app** to Applications. Open the app. The icon appears in the
-menu bar. For Intel Macs, [build from source](#build--run).
+menu bar.
 
 The prebuilt app is ad-hoc signed and has not been notarized by Apple.
 Only open a build you trust. If macOS blocks it, review the app under
 **System Settings → Privacy & Security**.
 
-If you upgraded from an earlier build, reload the existing extension in
+If you upgraded from the original Gemini-only extension, reload it in
 `chrome://extensions`. Choose **Connect Chrome Extension…** again if the app
 moved to a different folder. See [Chrome setup](#connect-gemini-in-chrome).
 
@@ -179,6 +217,9 @@ chmod +x scripts/build-app.sh
 ./scripts/build-app.sh
 open "build/AI Usage Bar.app"
 ```
+
+To package a universal app for both Apple silicon and Intel, run
+`AI_USAGE_UNIVERSAL=1 ./scripts/build-app.sh`.
 
 The script uses a local signing identity when available and falls back to an
 ad-hoc signature. macOS may request Keychain access for Claude Code.
